@@ -25,7 +25,7 @@ public sealed class InvoicePaymentService
   {
     if (invoiceId == Guid.Empty)
       throw new ArgumentException(
-          "O identificador da fatura Ã© invÃ¡lido.",
+          "O identificador da fatura é inválido.",
           nameof(invoiceId));
 
     var invoice = await _repository.StartPaymentAsync(
@@ -39,7 +39,7 @@ public sealed class InvoicePaymentService
           cancellationToken);
 
       if (existingInvoice is null)
-        throw new InvalidOperationException("Fatura nÃ£o encontrada.");
+        throw new InvalidOperationException("Fatura não encontrada.");
 
       if (!RequiresReconciliation(existingInvoice.Status))
         return existingInvoice;
@@ -69,8 +69,8 @@ public sealed class InvoicePaymentService
     }
     catch
     {
-      // Uma falha de comunicaÃ§Ã£o nÃ£o significa rejeiÃ§Ã£o.
-      // A cobranÃ§a pode ter sido realizada pelo provedor.
+      // Uma falha de comunicação não significa rejeição.
+      // A cobrança pode ter sido realizada pelo provedor.
       await _repository.CompletePaymentAsync(
           invoice.Id,
           PaymentOutcome.Unknown,
@@ -97,12 +97,10 @@ public sealed class InvoicePaymentService
         idempotencyKey,
         cancellationToken);
 
-    // Se não existir registro, tenta processar novamente
-    // utilizando a mesma chave de idempotência.
-    // O provedor impede uma segunda cobrança.
-    result ??= await _paymentProvider.ProcessPaymentAsync(
-        CreatePaymentRequest(invoice),
-        cancellationToken);
+    // Sem registro confirmado, não tentamos cobrar novamente.
+    // A fatura permanece no estado atual para reconciliação posterior.
+    if (result is null)
+      return invoice;
 
     return await _repository.CompletePaymentAsync(
         invoice.Id,

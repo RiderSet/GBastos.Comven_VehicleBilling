@@ -82,6 +82,56 @@ public sealed class PaymentProviderTests
     });
   }
 
+[Fact]
+public async Task ProcessPaymentAsync_ShouldNotDuplicateUnknownPayment()
+{
+    await WithScenarioAsync(async scenario =>
+    {
+        var request = CreateRequest(scenario);
+
+        var unknownTransaction = new PaymentProviderTransaction
+        {
+            Id = Guid.NewGuid(),
+            IdempotencyKey = request.IdempotencyKey,
+            InvoiceId = request.InvoiceId,
+            CustomerId = request.CustomerId,
+            Amount = request.Amount,
+            Outcome = PaymentOutcome.Unknown,
+            ExternalPaymentId = null,
+            ErrorMessage = "Provider response timeout",
+            CreatedAt = DateTime.UtcNow
+        };
+
+        await using (var db = CreateDbContext(scenario.Options))
+        {
+            db.PaymentProviderTransactions.Add(unknownTransaction);
+            await db.SaveChangesAsync();
+        }
+
+        var provider = CreateProvider(scenario);
+
+        var result = await provider.ProcessPaymentAsync(request);
+
+        Assert.Equal(PaymentOutcome.Unknown, result.Outcome);
+        Assert.Null(result.ExternalPaymentId);
+        Assert.Equal(
+            "Provider response timeout",
+            result.ErrorMessage);
+
+        await using var verificationDb =
+            CreateDbContext(scenario.Options);
+
+        var persisted = await verificationDb.PaymentProviderTransactions
+            .AsNoTracking()
+            .Where(x => x.InvoiceId == scenario.InvoiceId)
+            .ToListAsync();
+
+        Assert.Single(persisted);
+        Assert.Equal(PaymentOutcome.Unknown, persisted[0].Outcome);
+        Assert.Null(persisted[0].ExternalPaymentId);
+    });
+}
+
   [Fact]
     public async Task ProcessPaymentAsync_ShouldBeIdempotent_WhenSameRequestIsRepeated()
     {

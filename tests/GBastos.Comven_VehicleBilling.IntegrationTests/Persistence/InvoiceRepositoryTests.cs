@@ -4,6 +4,7 @@ using Comven_VehicleBilling.Domain.Entities;
 using Comven_VehicleBilling.Domain.Enums;
 using Comven_VehicleBilling.Domain.ValueObjects;
 using Comven_VehicleBilling.Infrastructure.Persistence.Repositories;
+using Comven_VehicleBilling.Infrastructure.PaymentsProvider;
 using Microsoft.EntityFrameworkCore;
 
 namespace Comven_VehicleBilling.IntegrationTests.Persistence;
@@ -212,7 +213,7 @@ public sealed class InvoiceRepositoryTests
           customerId,
           new DateOnly(2026, 11, 23));
 
-      // Novembro ainda estÃ¡ aberto.
+      // Novembro ainda estÃƒÂ¡ aberto.
       var openPeriodRepository = new InvoiceRepository(
           db,
           new FixedTimeProvider(
@@ -222,10 +223,10 @@ public sealed class InvoiceRepositoryTests
           () => openPeriodRepository.CreateAsync(command));
 
       Assert.Equal(
-  "O período de faturamento ainda não pode gerar uma fatura.",
+      "O período de faturamento ainda não pode gerar uma fatura.",
   exception.Message);
 
-      // Dezembro comeÃ§ou: novembro estÃ¡ fechado.
+      // Dezembro comeÃƒÂ§ou: novembro estÃƒÂ¡ fechado.
       var closedPeriodRepository = new InvoiceRepository(
             db,
             new FixedTimeProvider(
@@ -418,7 +419,7 @@ public sealed class InvoiceRepositoryTests
       Assert.Equal(expectedMessageType, message.MessageType);
       Assert.False(string.IsNullOrWhiteSpace(message.Payload));
 
-      // Repetir o mesmo resultado nÃ£o pode criar outro evento.
+      // Repetir o mesmo resultado nÃƒÂ£o pode criar outro evento.
       var repeatedResult = await repository.CompletePaymentAsync(
           invoiceId,
           outcome);
@@ -558,7 +559,7 @@ public sealed class InvoiceRepositoryTests
       Assert.NotNull(started);
       Assert.Equal("PaymentProcessing", started.Status);
 
-      // 2. Simula a perda de comunicaÃ§Ã£o com o provedor.
+      // 2. Simula a perda de comunicaÃƒÂ§ÃƒÂ£o com o provedor.
       var unknown = await repository.CompletePaymentAsync(
           invoiceId,
           PaymentOutcome.Unknown);
@@ -566,7 +567,7 @@ public sealed class InvoiceRepositoryTests
       Assert.Equal("PaymentUnknown", unknown.Status);
 
       // 3. Reconcilia o pagamento original.
-      // NÃ£o existe uma nova chamada de cobranÃ§a nesta etapa.
+      // NÃƒÂ£o existe uma nova chamada de cobranÃƒÂ§a nesta etapa.
       var reconciled = await repository.CompletePaymentAsync(
           invoiceId,
           reconciliationOutcome,
@@ -574,7 +575,7 @@ public sealed class InvoiceRepositoryTests
 
       Assert.Equal(expectedStatus.ToString(), reconciled.Status);
 
-      // 4. Confirma a persistÃªncia no PostgreSQL.
+      // 4. Confirma a persistÃƒÂªncia no PostgreSQL.
       var persistedInvoice = await db.Invoices
           .AsNoTracking()
           .SingleAsync(x => x.Id == invoiceId);
@@ -584,7 +585,7 @@ public sealed class InvoiceRepositoryTests
           externalPaymentId,
           persistedInvoice.ExternalPaymentId);
 
-      // 5. Confirma os eventos Outbox das duas transiÃ§Ãµes.
+      // 5. Confirma os eventos Outbox das duas transiÃƒÂ§ÃƒÂµes.
       var messages = await db.OutboxMessages
           .AsNoTracking()
           .Where(x => x.AggregateId == invoiceId)
@@ -592,7 +593,7 @@ public sealed class InvoiceRepositoryTests
           .ToListAsync();
 
 
-      // 5. Confirma que o identificador externo tambÃ©m Ã© devolvido pelo DTO.
+      // 5. Confirma que o identificador externo tambÃƒÂ©m ÃƒÂ© devolvido pelo DTO.
       var invoiceDto = await repository.GetByIdAsync(
           invoiceId,
           CancellationToken.None);
@@ -742,6 +743,135 @@ public sealed class InvoiceRepositoryTests
   }
 
   [Fact]
+  public async Task PayAsync_ShouldReconcileUnknownPayment_AfterProviderRecreation()
+  {
+    var customerId = Guid.NewGuid();
+    var invoiceId = Guid.NewGuid();
+    var operationId = Guid.NewGuid();
+
+    await using (var setupDb = CreateDbContext())
+    {
+      await CreatePaymentTestDataAsync(
+          setupDb,
+          customerId,
+          invoiceId,
+          operationId);
+    }
+
+    try
+    {
+      var request = new PaymentRequest(
+          invoiceId,
+          customerId,
+          12.50m,
+          invoiceId.ToString("N"));
+
+      // 1. Primeira instância: registra a cobrança aprovada.
+      var firstProvider = new PaymentProvider(
+          new InvoiceTestDbContextFactory());
+
+      var originalPayment =
+          await firstProvider.ProcessPaymentAsync(request);
+
+      Assert.Equal(
+          PaymentOutcome.Approved,
+          originalPayment.Outcome);
+
+      // 2. Simula a perda da resposta após a cobrança.
+      await using (var db = CreateDbContext())
+      {
+        var repository = new InvoiceRepository(
+            db,
+            TimeProvider.System);
+
+        var started = await repository.StartPaymentAsync(invoiceId);
+
+        Assert.NotNull(started);
+
+        var unknown = await repository.CompletePaymentAsync(
+            invoiceId,
+            PaymentOutcome.Unknown);
+
+        Assert.Equal("PaymentUnknown", unknown.Status);
+      }
+
+      // 3. Simula a reinicialização do PaymentProvider.
+      var restartedProvider = new PaymentProvider(
+          new InvoiceTestDbContextFactory());
+
+      // 4. Reconcilia utilizando o serviço real.
+      await using (var paymentDb = CreateDbContext())
+      {
+        var service = new InvoicePaymentService(
+            new InvoiceRepository(paymentDb, TimeProvider.System),
+            restartedProvider);
+
+        var result = await service.PayAsync(invoiceId);
+
+        Assert.Equal("Paid", result.Status);
+
+        Assert.Equal(
+            originalPayment.ExternalPaymentId,
+            result.ExternalPaymentId);
+      }
+
+      // 5. Verifica a persistência definitiva.
+      await using var verificationDb = CreateDbContext();
+
+      var persistedInvoice = await verificationDb.Invoices
+          .AsNoTracking()
+          .SingleAsync(x => x.Id == invoiceId);
+
+      Assert.Equal(
+          InvoiceStatus.Paid,
+          persistedInvoice.Status);
+
+      Assert.Equal(
+          originalPayment.ExternalPaymentId,
+          persistedInvoice.ExternalPaymentId);
+
+      // 6. Confirma que existe somente uma transação no provider.
+      var transactions = await verificationDb.PaymentProviderTransactions
+          .AsNoTracking()
+          .Where(x => x.InvoiceId == invoiceId)
+          .ToListAsync();
+
+      var transaction = Assert.Single(transactions);
+
+      Assert.Equal(PaymentOutcome.Approved, transaction.Outcome);
+
+      Assert.Equal(
+          originalPayment.ExternalPaymentId,
+          transaction.ExternalPaymentId);
+
+      // 7. Confirma os eventos de desconhecido e aprovado.
+      var messages = await verificationDb.OutboxMessages
+          .AsNoTracking()
+          .Where(x => x.AggregateId == invoiceId)
+          .Select(x => x.MessageType)
+          .ToListAsync();
+
+      Assert.Equal(2, messages.Count);
+
+      Assert.Contains("InvoicePaymentUnknown.v1", messages);
+      Assert.Contains("InvoicePaid.v1", messages);
+    }
+    finally
+    {
+      await using var cleanupDb = CreateDbContext();
+
+      await cleanupDb.PaymentProviderTransactions
+          .Where(x => x.InvoiceId == invoiceId)
+          .ExecuteDeleteAsync();
+
+      await CleanupPaymentTestDataAsync(
+          cleanupDb,
+          customerId,
+          invoiceId,
+          operationId);
+    }
+  }
+  [Fact]
   public async Task PayAsync_MustChargeOnlyOnce_WhenTwoRequestsAreConcurrent()
   {
     var customerId = Guid.NewGuid();
@@ -772,21 +902,21 @@ public sealed class InvoiceRepositoryTests
           new InvoiceRepository(secondDb, TimeProvider.System),
           provider);
 
-      // A primeira solicitação inicia a cobrança e fica aguardando
-      // a liberação controlada pelo teste.
+      // A primeira solicitaÃ§Ã£o inicia a cobranÃ§a e fica aguardando
+      // a liberaÃ§Ã£o controlada pelo teste.
       var firstTask = firstService.PayAsync(invoiceId);
 
       await provider.ProcessStarted;
 
-      // A segunda solicitação encontra PaymentProcessing.
-      // Deve consultar a cobrança existente, sem iniciar outra.
+      // A segunda solicitaÃ§Ã£o encontra PaymentProcessing.
+      // Deve consultar a cobranÃ§a existente, sem iniciar outra.
       var secondResult = await secondService.PayAsync(invoiceId);
 
       Assert.Equal("Paid", secondResult.Status);
       Assert.Equal(1, provider.ProcessCallCount);
       Assert.Equal(1, provider.LookupCallCount);
 
-      // Libera a primeira solicitação para concluir.
+      // Libera a primeira solicitaÃ§Ã£o para concluir.
       provider.ReleaseProcess();
 
       var firstResult = await firstTask;
@@ -809,7 +939,7 @@ public sealed class InvoiceRepositoryTests
           $"PAY-{invoiceId:N}",
           persistedInvoice.ExternalPaymentId);
 
-      // A concorrência não pode gerar dois eventos de pagamento aprovado.
+      // A concorrÃªncia nÃ£o pode gerar dois eventos de pagamento aprovado.
       var paidEvents = await verificationDb.OutboxMessages
           .CountAsync(x =>
               x.AggregateId == invoiceId &&
@@ -829,6 +959,36 @@ public sealed class InvoiceRepositoryTests
     }
   }
 
+  private sealed class InvoiceTestDbContextFactory
+      : IDbContextFactory<VehicleBillingDbContext>
+  {
+    private readonly DbContextOptions<VehicleBillingDbContext> _options;
+
+    public InvoiceTestDbContextFactory()
+    {
+      var connectionString =
+          Environment.GetEnvironmentVariable(
+              "VEHICLE_BILLING_TEST_CONNECTION_STRING");
+
+      if (string.IsNullOrWhiteSpace(connectionString))
+        throw new InvalidOperationException(
+            "Configure VEHICLE_BILLING_TEST_CONNECTION_STRING.");
+
+      var connection =
+          new Npgsql.NpgsqlConnectionStringBuilder(connectionString);
+
+      if (connection.Database != "vehicle_billing_test")
+        throw new InvalidOperationException(
+            "The integration test database must be vehicle_billing_test.");
+
+      _options = new DbContextOptionsBuilder<VehicleBillingDbContext>()
+          .UseNpgsql(connectionString)
+          .Options;
+    }
+
+    public VehicleBillingDbContext CreateDbContext()
+        => new VehicleBillingDbContext(_options);
+  }
   private sealed class ControlledPaymentProvider : IPaymentProvider
   {
     private readonly System.Collections.Concurrent.ConcurrentDictionary<
@@ -889,6 +1049,7 @@ public sealed class InvoiceRepositoryTests
     }
   }
 }
+
 
 
 
