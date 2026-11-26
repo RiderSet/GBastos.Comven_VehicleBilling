@@ -1,5 +1,6 @@
 using Comven_VehicleBilling.Application.Abstractions.Payments;
 using Comven_VehicleBilling.Application.Abstractions.Persistence;
+using System.Runtime.ExceptionServices;
 
 namespace Comven_VehicleBilling.Application.Invoices;
 
@@ -28,6 +29,7 @@ public sealed class InvoicePaymentService
           "O identificador da fatura é inválido.",
           nameof(invoiceId));
 
+    // Somente uma requisição consegue iniciar o pagamento.
     var invoice = await _repository.StartPaymentAsync(
         invoiceId,
         cancellationToken);
@@ -39,8 +41,11 @@ public sealed class InvoicePaymentService
           cancellationToken);
 
       if (existingInvoice is null)
-        throw new InvalidOperationException("Fatura não encontrada.");
+        throw new InvalidOperationException(
+            "Fatura não encontrada.");
 
+      // Estados que não exigem reconciliação não devem
+      // provocar uma nova tentativa de cobrança.
       if (!RequiresReconciliation(existingInvoice.Status))
         return existingInvoice;
 
@@ -67,18 +72,38 @@ public sealed class InvoicePaymentService
           request,
           cancellationToken);
     }
-    catch
+    catch (Exception providerException)
     {
-      // Uma falha de comunicação não significa rejeição.
-      // A cobrança pode ter sido realizada pelo provedor.
-      await _repository.CompletePaymentAsync(
-          invoice.Id,
-          PaymentOutcome.Unknown,
-          CancellationToken.None);
+      // Uma falha de comunicação ou cancelamento não prova
+      // que o provedor deixou de efetuar a cobrança.
+      try
+      {
+        await _repository.CompletePaymentAsync(
+            invoice.Id,
+            PaymentOutcome.Unknown,
+            CancellationToken.None);
+      }
+      catch (Exception persistenceException)
+      {
+        // Preserva as duas causas: falha no provedor
+        // e falha ao registrar o estado desconhecido.
+        throw new AggregateException(
+            "Falha ao processar o pagamento e registrar seu resultado desconhecido.",
+            providerException,
+            persistenceException);
+      }
+
+      // Preserva a exceção original e seu stack trace.
+      ExceptionDispatchInfo
+          .Capture(providerException)
+          .Throw();
 
       throw;
     }
 
+    // O resultado recebido do provedor é persistido.
+    // Se esta persistência falhar, a próxima chamada poderá
+    // consultar o provedor pela mesma chave de idempotência.
     return await _repository.CompletePaymentAsync(
         invoice.Id,
         result.Outcome,
@@ -92,13 +117,12 @@ public sealed class InvoicePaymentService
   {
     var idempotencyKey = invoice.Id.ToString("N");
 
-    // Consulta primeiro a cobrança original.
+    // Reconciliação consulta o pagamento existente.
+    // Nunca inicia uma nova cobrança.
     var result = await _paymentProvider.GetPaymentAsync(
         idempotencyKey,
         cancellationToken);
 
-    // Sem registro confirmado, não tentamos cobrar novamente.
-    // A fatura permanece no estado atual para reconciliação posterior.
     if (result is null)
       return invoice;
 
@@ -110,14 +134,8 @@ public sealed class InvoicePaymentService
   }
 
   private static bool RequiresReconciliation(string status)
-      => string.Equals(
-             status,
-             "PaymentUnknown",
-             StringComparison.Ordinal)
-         || string.Equals(
-             status,
-             "PaymentProcessing",
-             StringComparison.Ordinal);
+      => status == "PaymentUnknown"
+         || status == "PaymentProcessing";
 
   private static PaymentRequest CreatePaymentRequest(
       InvoiceDto invoice)
