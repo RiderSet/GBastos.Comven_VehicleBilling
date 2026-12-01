@@ -1,4 +1,4 @@
-﻿using Comven_VehicleBilling.Application.Abstractions.Payments;
+using Comven_VehicleBilling.Application.Abstractions.Payments;
 using Comven_VehicleBilling.Application.Abstractions.Persistence;
 using Comven_VehicleBilling.Application.Invoices;
 
@@ -399,6 +399,23 @@ public sealed class InvoicePaymentServiceTests
             null,
             Array.Empty<InvoiceItemDto>());
 
+    public Task<IReadOnlyList<InvoiceReconciliationClaim>>
+
+        ClaimInvoicesForReconciliationAsync(
+
+            int batchSize,
+
+            TimeSpan processingTimeout,
+
+            TimeSpan leaseDuration,
+
+            CancellationToken cancellationToken = default) =>
+
+        Task.FromResult<IReadOnlyList<InvoiceReconciliationClaim>>(
+
+            Array.Empty<InvoiceReconciliationClaim>());
+
+
     public Task<InvoiceDto> CreateAsync(
         CreateInvoiceCommand command,
         CancellationToken cancellationToken = default) =>
@@ -433,10 +450,16 @@ public sealed class InvoicePaymentServiceTests
     }
 
     public Task<InvoiceDto> CompletePaymentAsync(
-    Guid invoiceId,
-    PaymentOutcome outcome,
-    CancellationToken cancellationToken = default,
-    string? externalPaymentId = null)
+
+        Guid invoiceId,
+
+        PaymentOutcome outcome,
+
+        CancellationToken cancellationToken = default,
+
+        string? externalPaymentId = null,
+
+        Guid? reconciliationLockId = null)
     {
       CompletePaymentCalls++;
       LastOutcome = outcome;

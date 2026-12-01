@@ -81,6 +81,20 @@ public sealed class InvoiceConfiguration : IEntityTypeConfiguration<Invoice>
         .HasColumnName("created_at")
         .IsRequired();
 
+    builder.Property(invoice => invoice.PaymentStartedAt)
+        .HasColumnName("payment_started_at")
+        .IsRequired(false);
+
+    builder.Property(invoice => invoice.PaymentReconciliationLockId)
+    .HasColumnName("payment_reconciliation_lock_id")
+    .HasColumnType("uuid")
+    .IsRequired(false);
+
+    builder.Property(invoice => invoice.PaymentReconciliationLockedUntil)
+        .HasColumnName("payment_reconciliation_locked_until")
+        .HasColumnType("timestamp with time zone")
+        .IsRequired(false);
+
     builder.HasOne(invoice => invoice.Customer)
         .WithMany()
         .HasForeignKey(invoice => invoice.CustomerId)
@@ -88,9 +102,7 @@ public sealed class InvoiceConfiguration : IEntityTypeConfiguration<Invoice>
 
     builder.HasMany(invoice => invoice.Items)
         .WithOne(item => item.Invoice)
-        .HasForeignKey(item => item.InvoiceId)
-        .OnDelete(DeleteBehavior.Restrict);
-
+        .HasForeignKey(item => item.InvoiceId);
     builder.Navigation(invoice => invoice.Items)
         .UsePropertyAccessMode(PropertyAccessMode.Field);
 
@@ -101,7 +113,7 @@ public sealed class InvoiceConfiguration : IEntityTypeConfiguration<Invoice>
     })
         .HasDatabaseName("ix_invoices_status_created_at");
 
-builder.HasIndex(invoice => new
+    builder.HasIndex(invoice => new
     {
         invoice.CustomerId,
         invoice.PeriodStart,
@@ -113,3 +125,5 @@ builder.HasIndex(invoice => new
 
   }
 }
+
+

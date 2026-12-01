@@ -1,4 +1,4 @@
-using Comven_VehicleBilling.Application.Abstractions.Payments;
+﻿using Comven_VehicleBilling.Application.Abstractions.Payments;
 using Comven_VehicleBilling.Application.Abstractions.Persistence;
 using System.Runtime.ExceptionServices;
 
@@ -6,146 +6,163 @@ namespace Comven_VehicleBilling.Application.Invoices;
 
 public sealed class InvoicePaymentService
 {
-  private readonly IInvoiceRepository _repository;
-  private readonly IPaymentProvider _paymentProvider;
+    private readonly IInvoiceRepository _repository;
+    private readonly IPaymentProvider _paymentProvider;
 
-  public InvoicePaymentService(
-      IInvoiceRepository repository,
-      IPaymentProvider paymentProvider)
-  {
-    _repository = repository
-        ?? throw new ArgumentNullException(nameof(repository));
-
-    _paymentProvider = paymentProvider
-        ?? throw new ArgumentNullException(nameof(paymentProvider));
-  }
-
-  public async Task<InvoiceDto> PayAsync(
-      Guid invoiceId,
-      CancellationToken cancellationToken = default)
-  {
-    if (invoiceId == Guid.Empty)
-      throw new ArgumentException(
-          "O identificador da fatura é inválido.",
-          nameof(invoiceId));
-
-    // Somente uma requisição consegue iniciar o pagamento.
-    var invoice = await _repository.StartPaymentAsync(
-        invoiceId,
-        cancellationToken);
-
-    if (invoice is null)
+    public InvoicePaymentService(
+        IInvoiceRepository repository,
+        IPaymentProvider paymentProvider)
     {
-      var existingInvoice = await _repository.GetByIdAsync(
-          invoiceId,
-          cancellationToken);
+        _repository = repository
+            ?? throw new ArgumentNullException(nameof(repository));
 
-      if (existingInvoice is null)
-        throw new InvalidOperationException(
-            "Fatura não encontrada.");
-
-      // Estados que não exigem reconciliação não devem
-      // provocar uma nova tentativa de cobrança.
-      if (!RequiresReconciliation(existingInvoice.Status))
-        return existingInvoice;
-
-      return await ReconcilePaymentAsync(
-          existingInvoice,
-          cancellationToken);
+        _paymentProvider = paymentProvider
+            ?? throw new ArgumentNullException(nameof(paymentProvider));
     }
 
-    if (!string.Equals(
-            invoice.Status,
-            "PaymentProcessing",
-            StringComparison.Ordinal))
+    public async Task<InvoiceDto> PayAsync(
+        Guid invoiceId,
+        CancellationToken cancellationToken = default)
     {
-      return invoice;
-    }
+        ValidateInvoiceId(invoiceId);
 
-    var request = CreatePaymentRequest(invoice);
+        // Este caminho é exclusivo para iniciar um pagamento.
+        var invoice = await _repository.StartPaymentAsync(
+            invoiceId,
+            cancellationToken);
 
-    PaymentResult result;
+        if (invoice is null)
+        {
+            var existingInvoice = await _repository.GetByIdAsync(
+                invoiceId,
+                cancellationToken);
 
-    try
-    {
-      result = await _paymentProvider.ProcessPaymentAsync(
-          request,
-          cancellationToken);
-    }
-    catch (Exception providerException)
-    {
-      // Uma falha de comunicação ou cancelamento não prova
-      // que o provedor deixou de efetuar a cobrança.
-      try
-      {
-        await _repository.CompletePaymentAsync(
+            if (existingInvoice is null)
+                throw new InvalidOperationException("Fatura não encontrada.");
+
+            // Não reconcilia automaticamente. A reconciliação exige
+            // uma reserva explícita e o LockId correspondente.
+            return existingInvoice;
+        }
+
+        if (!string.Equals(
+                invoice.Status,
+                "PaymentProcessing",
+                StringComparison.Ordinal))
+        {
+            return invoice;
+        }
+
+        var request = CreatePaymentRequest(invoice);
+
+        PaymentResult result;
+
+        try
+        {
+            result = await _paymentProvider.ProcessPaymentAsync(
+                request,
+                cancellationToken);
+        }
+        catch (Exception providerException)
+        {
+            // A falha de comunicação não prova que a cobrança falhou.
+            try
+            {
+                await _repository.CompletePaymentAsync(
+                    invoice.Id,
+                    PaymentOutcome.Unknown,
+                    CancellationToken.None);
+            }
+            catch (Exception persistenceException)
+            {
+                throw new AggregateException(
+                    "Falha ao processar o pagamento e registrar seu resultado desconhecido.",
+                    providerException,
+                    persistenceException);
+            }
+
+            ExceptionDispatchInfo
+                .Capture(providerException)
+                .Throw();
+
+            throw;
+        }
+
+        return await _repository.CompletePaymentAsync(
             invoice.Id,
-            PaymentOutcome.Unknown,
-            CancellationToken.None);
-      }
-      catch (Exception persistenceException)
-      {
-        // Preserva as duas causas: falha no provedor
-        // e falha ao registrar o estado desconhecido.
-        throw new AggregateException(
-            "Falha ao processar o pagamento e registrar seu resultado desconhecido.",
-            providerException,
-            persistenceException);
-      }
-
-      // Preserva a exceção original e seu stack trace.
-      ExceptionDispatchInfo
-          .Capture(providerException)
-          .Throw();
-
-      throw;
+            result.Outcome,
+            cancellationToken,
+            result.ExternalPaymentId);
     }
 
-    // O resultado recebido do provedor é persistido.
-    // Se esta persistência falhar, a próxima chamada poderá
-    // consultar o provedor pela mesma chave de idempotência.
-    return await _repository.CompletePaymentAsync(
-        invoice.Id,
-        result.Outcome,
-        cancellationToken,
-        result.ExternalPaymentId);
-  }
+    public async Task<InvoiceDto> ReconcileClaimedAsync(
+        Guid invoiceId,
+        Guid reconciliationLockId,
+        CancellationToken cancellationToken = default)
+    {
+        ValidateInvoiceId(invoiceId);
 
-  private async Task<InvoiceDto> ReconcilePaymentAsync(
-      InvoiceDto invoice,
-      CancellationToken cancellationToken)
-  {
-    var idempotencyKey = invoice.Id.ToString("N");
+        if (reconciliationLockId == Guid.Empty)
+        {
+            throw new ArgumentException(
+                "O identificador do lease de reconciliação é inválido.",
+                nameof(reconciliationLockId));
+        }
 
-    // Reconciliação consulta o pagamento existente.
-    // Nunca inicia uma nova cobrança.
-    var result = await _paymentProvider.GetPaymentAsync(
-        idempotencyKey,
-        cancellationToken);
+        var invoice = await _repository.GetByIdAsync(
+            invoiceId,
+            cancellationToken);
 
-    if (result is null)
-      return invoice;
+        if (invoice is null)
+            throw new InvalidOperationException("Fatura não encontrada.");
 
-    return await _repository.CompletePaymentAsync(
-        invoice.Id,
-        result.Outcome,
-        cancellationToken,
-        result.ExternalPaymentId);
-  }
+        if (invoice.Status != "PaymentUnknown" &&
+            invoice.Status != "PaymentProcessing")
+        {
+            return invoice;
+        }
 
-  private static bool RequiresReconciliation(string status)
-      => status == "PaymentUnknown"
-         || status == "PaymentProcessing";
+        // A consulta e uma eventual nova tentativa usam a mesma chave.
+        var idempotencyKey = invoice.Id.ToString("N");
 
-  private static PaymentRequest CreatePaymentRequest(
-      InvoiceDto invoice)
-  {
-    var idempotencyKey = invoice.Id.ToString("N");
+        var result = await _paymentProvider.GetPaymentAsync(
+            idempotencyKey,
+            cancellationToken);
 
-    return new PaymentRequest(
-        invoice.Id,
-        invoice.CustomerId,
-        invoice.Amount,
-        idempotencyKey);
-  }
+        if (result is null)
+        {
+            result = await _paymentProvider.ProcessPaymentAsync(
+                CreatePaymentRequest(invoice),
+                cancellationToken);
+        }
+
+        // O repositório valida o LockId e a validade do lease
+        // dentro da transação, antes de alterar a fatura ou o Outbox.
+        return await _repository.CompletePaymentAsync(
+            invoice.Id,
+            result.Outcome,
+            cancellationToken,
+            result.ExternalPaymentId,
+            reconciliationLockId);
+    }
+
+    private static void ValidateInvoiceId(Guid invoiceId)
+    {
+        if (invoiceId == Guid.Empty)
+        {
+            throw new ArgumentException(
+                "O identificador da fatura é inválido.",
+                nameof(invoiceId));
+        }
+    }
+
+    private static PaymentRequest CreatePaymentRequest(
+        InvoiceDto invoice)
+    {
+        return new PaymentRequest(
+            invoice.Id,
+            invoice.CustomerId,
+            invoice.Amount,
+            invoice.Id.ToString("N"));
+    }
 }

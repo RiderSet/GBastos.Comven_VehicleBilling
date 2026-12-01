@@ -1,4 +1,4 @@
-using Comven_VehicleBilling.Infrastructure.Persistence;
+﻿using Comven_VehicleBilling.Infrastructure.Persistence;
 using Comven_VehicleBilling.Worker.Workers;
 using Comven_VehicleBilling.WorkerService;
 using Comven_VehicleBilling.Application;
@@ -27,7 +27,7 @@ var envFile = FindEnvFile();
 if (envFile is null)
 {
     throw new FileNotFoundException(
-        "Arquivo .env nÃƒÂ£o encontrado na raiz do repositÃƒÂ³rio.");
+        "Arquivo .env nÃƒÆ’Ã‚Â£o encontrado na raiz do repositÃƒÆ’Ã‚Â³rio.");
 }
 
 DotNetEnv.Env.Load(envFile);
@@ -41,13 +41,13 @@ builder.Configuration
         reloadOnChange: true)
     .AddEnvironmentVariables();
 
-// Registra os serviços da camada Application.
+// Registra os serviÃ§os da camada Application.
 builder.Services.AddApplication();
 
-// Registra PostgreSQL, repositórios, provedores e RabbitMQ.
+// Registra PostgreSQL, repositÃ³rios, provedores e RabbitMQ.
 builder.Services.AddInfrastructure(builder.Configuration);
 
-// Utiliza o mesmo relógio simulado da API durante os testes funcionais.
+// Utiliza o mesmo relÃ³gio simulado da API durante os testes funcionais.
 if (builder.Environment.IsDevelopment())
 {
   var simulatedNow = builder.Configuration[
@@ -66,17 +66,19 @@ builder.Services.AddScoped<OperationRefundedHandler>();
 builder.Services.AddScoped<InvoiceCreatedHandler>();
 builder.Services.AddScoped<SupplementaryInvoiceCreatedHandler>();
 
-// Configurações centralizadas do consumidor RabbitMQ.
+// ConfiguraÃ§Ãµes centralizadas do consumidor RabbitMQ.
 builder.Services.AddSingleton<RabbitMqConsumerOptions>(serviceProvider =>
     RabbitMqConsumerOptions.FromConfiguration(
         serviceProvider.GetRequiredService<IConfiguration>()));
-// Publica eventos da Outbox e consome eventos com Inbox/idempotÃƒÂªncia.
+// Publica eventos da Outbox e consome eventos com Inbox/idempotÃƒÆ’Ã‚Âªncia.
 builder.Services.AddHostedService<OutboxWorker>();
 builder.Services.AddHostedService<RabbitMqConsumer>();
+builder.Services.AddHostedService<InvoiceReconciliationWorker>();
 
 var host = builder.Build();
 
 await host.RunAsync();
+
 
 
 

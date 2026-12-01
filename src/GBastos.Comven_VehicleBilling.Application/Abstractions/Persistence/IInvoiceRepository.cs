@@ -5,6 +5,13 @@ namespace Comven_VehicleBilling.Application.Abstractions.Persistence;
 
 public interface IInvoiceRepository
 {
+  Task<IReadOnlyList<InvoiceReconciliationClaim>>
+      ClaimInvoicesForReconciliationAsync(
+          int batchSize,
+          TimeSpan processingTimeout,
+          TimeSpan leaseDuration,
+          CancellationToken cancellationToken = default);
+
   Task<InvoiceDto> CreateAsync(
       CreateInvoiceCommand command,
       CancellationToken cancellationToken = default);
@@ -29,5 +36,6 @@ public interface IInvoiceRepository
       Guid invoiceId,
       PaymentOutcome outcome,
       CancellationToken cancellationToken = default,
-      string? externalPaymentId = null);
+      string? externalPaymentId = null,
+      Guid? reconciliationLockId = null);
 }

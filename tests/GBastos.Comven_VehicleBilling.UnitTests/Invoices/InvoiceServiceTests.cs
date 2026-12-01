@@ -336,6 +336,23 @@ public sealed class InvoiceServiceTests
 
     public int GetAllCalls { get; private set; }
 
+    public Task<IReadOnlyList<InvoiceReconciliationClaim>>
+
+        ClaimInvoicesForReconciliationAsync(
+
+            int batchSize,
+
+            TimeSpan processingTimeout,
+
+            TimeSpan leaseDuration,
+
+            CancellationToken cancellationToken = default) =>
+
+        Task.FromResult<IReadOnlyList<InvoiceReconciliationClaim>>(
+
+            Array.Empty<InvoiceReconciliationClaim>());
+
+
     public Task<InvoiceDto> CreateAsync(
         CreateInvoiceCommand command,
         CancellationToken cancellationToken = default)
@@ -387,10 +404,16 @@ public sealed class InvoiceServiceTests
     }
 
     public Task<InvoiceDto> CompletePaymentAsync(
+
         Guid invoiceId,
+
         PaymentOutcome outcome,
+
         CancellationToken cancellationToken = default,
-        string? externalPaymentId = null)
+
+        string? externalPaymentId = null,
+
+        Guid? reconciliationLockId = null)
     {
       return Task.FromResult(Invoice);
     }

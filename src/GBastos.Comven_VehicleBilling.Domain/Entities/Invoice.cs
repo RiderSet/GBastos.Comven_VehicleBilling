@@ -24,7 +24,14 @@ public sealed class Invoice
     public InvoiceStatus Status { get; private set; }
 
     public DateTimeOffset CreatedAt { get; private set; }
+
   public string? ExternalPaymentId { get; private set; }
+
+    public DateTimeOffset? PaymentStartedAt { get; private set; }
+
+    public Guid? PaymentReconciliationLockId { get; private set; }
+
+    public DateTimeOffset? PaymentReconciliationLockedUntil { get; private set; }
 
   public Customer Customer { get; private set; } = null!;
 
@@ -137,13 +144,14 @@ public sealed class Invoice
         Status = InvoiceStatus.PaymentPending;
     }
 
-    public void StartPayment()
+    public void StartPayment(DateTimeOffset startedAt)
     {
         if (Status != InvoiceStatus.PaymentPending)
             throw new InvalidOperationException(
                 "Only invoices pending payment can start payment.");
 
         Status = InvoiceStatus.PaymentProcessing;
+        PaymentStartedAt = startedAt;
     }
 
     public void MarkPaid()
@@ -187,6 +195,11 @@ public sealed class Invoice
                 "Reconciliation is only required for invoices with unknown payment status.");
     }
 
+    public void ReleasePaymentReconciliationLock()
+    {
+        PaymentReconciliationLockId = null;
+        PaymentReconciliationLockedUntil = null;
+    }
     private void RecalculateTotal()
     {
         var total = Money.Zero;
@@ -197,19 +210,19 @@ public sealed class Invoice
         Total = total;
     }
 
-  public void RegisterExternalPaymentId(string externalPaymentId)
-  {
+public void RegisterExternalPaymentId(string externalPaymentId)
+{
     if (string.IsNullOrWhiteSpace(externalPaymentId))
-      throw new ArgumentException(
-          "O identificador externo do pagamento é obrigatório.",
-          nameof(externalPaymentId));
+        throw new ArgumentException(
+            "O identificador externo nÃ£o pode ser vazio.",
+            nameof(externalPaymentId));
 
     externalPaymentId = externalPaymentId.Trim();
 
     if (externalPaymentId.Length > 200)
-      throw new ArgumentException(
-          "O identificador externo do pagamento não pode exceder 200 caracteres.",
-          nameof(externalPaymentId));
+        throw new ArgumentException(
+            "O identificador externo do pagamento nÃ£o pode exceder 200 caracteres.",
+            nameof(externalPaymentId));
 
     if (!string.IsNullOrWhiteSpace(ExternalPaymentId) &&
         !string.Equals(
@@ -217,11 +230,14 @@ public sealed class Invoice
             externalPaymentId,
             StringComparison.Ordinal))
     {
-      throw new InvalidOperationException(
-          "A fatura já possui outro identificador externo de pagamento.");
+        throw new InvalidOperationException(
+            "A fatura jÃ¡ possui outro identificador externo de pagamento.");
     }
 
     ExternalPaymentId = externalPaymentId;
-  }
+}
 
 }
+
+
+

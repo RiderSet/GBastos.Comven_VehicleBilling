@@ -53,7 +53,7 @@ public sealed class InvoiceRepository : IInvoiceRepository
     try
     {
       // 1. Bloqueia o cliente para serializar
-      // a geração de faturas do mesmo cliente.
+      // a geraÃ§Ã£o de faturas do mesmo cliente.
       var customer = await _dbContext.Customers
           .FromSqlInterpolated(
               $"SELECT * FROM customers WHERE id = {command.CustomerId} FOR UPDATE")
@@ -67,10 +67,10 @@ public sealed class InvoiceRepository : IInvoiceRepository
         throw new InvalidOperationException(
             "Invoices can only be generated for postpaid customers.");
 
-      // 2. Captura um único instante para toda a operação.
+      // 2. Captura um Ãºnico instante para toda a operaÃ§Ã£o.
       var now = _timeProvider.GetUtcNow();
 
-      // 3. Verifica se a fatura já foi gerada.
+      // 3. Verifica se a fatura jÃ¡ foi gerada.
       // Uma nova tentativa deve retornar a fatura existente.
       var existingInvoice = await _dbContext.Invoices
           .AsNoTracking()
@@ -86,16 +86,16 @@ public sealed class InvoiceRepository : IInvoiceRepository
       if (existingInvoice is not null)
         return Map(existingInvoice);
 
-      // 4. Valida o período antes de buscar operações.
+      // 4. Valida o perÃ­odo antes de buscar operaÃ§Ãµes.
       if (!BillingPeriodRules.CanGenerateInvoice(
               billingPeriod,
               now))
       {
         throw new InvalidOperationException(
-            "O período de faturamento ainda não pode gerar uma fatura.");
+            "O perÃ­odo de faturamento ainda nÃ£o pode gerar uma fatura.");
       }
 
-      // 5. Busca as operações pendentes do período.
+      // 5. Busca as operaÃ§Ãµes pendentes do perÃ­odo.
       var periodStartUtc = new DateTimeOffset(
           periodStart.ToDateTime(TimeOnly.MinValue),
           TimeSpan.Zero);
@@ -172,8 +172,8 @@ public sealed class InvoiceRepository : IInvoiceRepository
               invoice.Id,
               payload));
 
-      // 8. Persiste fatura, itens, operações e Outbox
-      // na mesma transação.
+      // 8. Persiste fatura, itens, operaÃ§Ãµes e Outbox
+      // na mesma transaÃ§Ã£o.
       await _dbContext.SaveChangesAsync(cancellationToken);
 
       await transaction.CommitAsync(cancellationToken);
@@ -221,7 +221,7 @@ public sealed class InvoiceRepository : IInvoiceRepository
 
     try
     {
-      // Serializa a geração de faturas do mesmo cliente.
+      // Serializa a geraÃ§Ã£o de faturas do mesmo cliente.
       var customer = await _dbContext.Customers
           .FromSqlInterpolated(
               $"SELECT * FROM customers WHERE id = {command.CustomerId} FOR UPDATE")
@@ -253,7 +253,7 @@ public sealed class InvoiceRepository : IInvoiceRepository
         throw new InvalidOperationException(
             "A supplementary invoice cannot be used as the original invoice.");
 
-      // A idempotência é verificada antes das demais regras de criação.
+      // A idempotÃªncia Ã© verificada antes das demais regras de criaÃ§Ã£o.
       var existingInvoice = await _dbContext.Invoices
           .AsNoTracking()
           .Include(invoice => invoice.Items)
@@ -266,7 +266,7 @@ public sealed class InvoiceRepository : IInvoiceRepository
       if (existingInvoice is not null)
         return Map(existingInvoice);
 
-      // Somente faturas geradas e disponíveis para cobrança
+      // Somente faturas geradas e disponÃ­veis para cobranÃ§a
       // podem originar uma fatura complementar.
       if (originalInvoice.Status != InvoiceStatus.PaymentPending
           && originalInvoice.Status != InvoiceStatus.Paid)
@@ -285,7 +285,7 @@ public sealed class InvoiceRepository : IInvoiceRepository
           originalInvoice.PeriodEnd.ToDateTime(TimeOnly.MinValue),
           TimeSpan.Zero);
 
-      // Somente operações ainda não faturadas dentro do período
+      // Somente operaÃ§Ãµes ainda nÃ£o faturadas dentro do perÃ­odo
       // da fatura original podem entrar na complementar.
       var operations = await _dbContext.Operations
           .Where(operation =>
@@ -330,7 +330,7 @@ public sealed class InvoiceRepository : IInvoiceRepository
 
       _dbContext.Invoices.Add(invoice);
 
-      // Evento específico para permitir que os consumidores
+      // Evento especÃ­fico para permitir que os consumidores
       // distingam faturamento original de faturamento complementar.
       var eventId = Guid.NewGuid();
 
@@ -450,7 +450,7 @@ public sealed class InvoiceRepository : IInvoiceRepository
       return null;
     }
 
-    invoice.StartPayment();
+    invoice.StartPayment(_timeProvider.GetUtcNow());
 
     await _dbContext.SaveChangesAsync(cancellationToken);
 
@@ -459,11 +459,83 @@ public sealed class InvoiceRepository : IInvoiceRepository
     return Map(invoice);
   }
 
+  public async Task<IReadOnlyList<InvoiceReconciliationClaim>>
+      ClaimInvoicesForReconciliationAsync(
+          int batchSize,
+          TimeSpan processingTimeout,
+          TimeSpan leaseDuration,
+          CancellationToken cancellationToken = default)
+  {
+    if (batchSize < 1 || batchSize > 100)
+      throw new ArgumentOutOfRangeException(nameof(batchSize));
+
+    if (processingTimeout <= TimeSpan.Zero)
+      throw new ArgumentOutOfRangeException(nameof(processingTimeout));
+
+    if (leaseDuration <= TimeSpan.Zero)
+      throw new ArgumentOutOfRangeException(nameof(leaseDuration));
+
+    var now = _timeProvider.GetUtcNow();
+    var processingCutoff = now - processingTimeout;
+    var lockedUntil = now + leaseDuration;
+
+    await using var transaction =
+        await _dbContext.Database.BeginTransactionAsync(
+            cancellationToken);
+
+    var claimedInvoices = await _dbContext.Invoices
+        .FromSqlInterpolated($"""
+            WITH candidates AS
+            (
+                SELECT id
+                FROM invoices
+                WHERE
+                    (
+                        status = {(int)InvoiceStatus.PaymentUnknown}
+                        OR
+                        (
+                            status = {(int)InvoiceStatus.PaymentProcessing}
+                            AND payment_started_at <= {processingCutoff}
+                        )
+                    )
+                    AND
+                    (
+                        payment_reconciliation_locked_until IS NULL
+                        OR payment_reconciliation_locked_until <= {now}
+                    )
+                ORDER BY
+                    COALESCE(payment_started_at, created_at),
+                    created_at,
+                    id
+                FOR UPDATE SKIP LOCKED
+                LIMIT {batchSize}
+            )
+            UPDATE invoices AS invoice
+            SET
+                payment_reconciliation_lock_id = gen_random_uuid(),
+                payment_reconciliation_locked_until = {lockedUntil}
+            FROM candidates
+            WHERE invoice.id = candidates.id
+            RETURNING invoice.*
+            """)
+        .AsNoTracking()
+        .ToListAsync(cancellationToken);
+
+    await transaction.CommitAsync(cancellationToken);
+
+    return claimedInvoices
+        .Where(invoice => invoice.PaymentReconciliationLockId.HasValue)
+        .Select(invoice => new InvoiceReconciliationClaim(
+            invoice.Id,
+            invoice.PaymentReconciliationLockId!.Value))
+        .ToList();
+  }
   public async Task<InvoiceDto> CompletePaymentAsync(
       Guid invoiceId,
       PaymentOutcome outcome,
       CancellationToken cancellationToken = default,
-      string? externalPaymentId = null)
+      string? externalPaymentId = null,
+      Guid? reconciliationLockId = null)
   {
     if (invoiceId == Guid.Empty)
       throw new ArgumentException(
@@ -483,10 +555,35 @@ public sealed class InvoiceRepository : IInvoiceRepository
     if (invoice is null)
       throw new InvalidOperationException("Invoice not found.");
 
-    // O EF Core pode devolver uma entidade já rastreada,
+    // O EF Core pode devolver uma entidade jÃ¡ rastreada,
     // sem atualizar seus valores com os dados do PostgreSQL.
-    // Recarrega a fatura enquanto a transação mantém o FOR UPDATE.
+    // Recarrega a fatura enquanto a transaÃ§Ã£o mantÃ©m o FOR UPDATE.
     await _dbContext.Entry(invoice).ReloadAsync(cancellationToken);
+
+    // Fencing: somente o proprietário do lease vigente pode
+    // concluir uma reconciliação.
+    var reconciliationNow = _timeProvider.GetUtcNow();
+
+    if (reconciliationLockId.HasValue)
+    {
+      if (invoice.PaymentReconciliationLockId != reconciliationLockId ||
+          invoice.PaymentReconciliationLockedUntil is null ||
+          invoice.PaymentReconciliationLockedUntil <= reconciliationNow)
+      {
+        throw new InvalidOperationException(
+            "Lease de reconciliação perdido ou expirado. O resultado do pagamento não foi persistido.");
+      }
+
+      // Libera o lease na mesma transação da conclusão.
+      invoice.ReleasePaymentReconciliationLock();
+    }
+    else if (invoice.PaymentReconciliationLockId.HasValue)
+    {
+      // Impede que o processamento inicial sobrescreva
+      // uma fatura já reclamada para reconciliação.
+      throw new InvalidOperationException(
+          "A fatura está reservada para reconciliação. O pagamento não pode ser concluído sem o LockId.");
+    }
 
     if (!string.IsNullOrWhiteSpace(externalPaymentId))
     {
@@ -509,7 +606,7 @@ public sealed class InvoiceRepository : IInvoiceRepository
           nameof(outcome))
     };
 
-    // Uma repetição do mesmo resultado é idempotente.
+    // Uma repetiÃ§Ã£o do mesmo resultado Ã© idempotente.
     if (invoice.Status == targetStatus)
     {
       try
@@ -519,8 +616,8 @@ public sealed class InvoiceRepository : IInvoiceRepository
       catch (DbUpdateException exception)
           when (IsExternalPaymentIdUniqueViolation(exception))
       {
-        // A transação PostgreSQL que sofreu a violação
-        // não pode continuar sendo utilizada.
+        // A transaÃ§Ã£o PostgreSQL que sofreu a violaÃ§Ã£o
+        // nÃ£o pode continuar sendo utilizada.
         await transaction.RollbackAsync(CancellationToken.None);
 
         // Descarta as entidades rastreadas pelo EF Core.
@@ -534,9 +631,9 @@ public sealed class InvoiceRepository : IInvoiceRepository
       return Map(invoice);
     }
 
-    // A conclusão pode ocorrer:
+    // A conclusÃ£o pode ocorrer:
     // - durante o processamento inicial;
-    // - durante a reconciliação de PaymentUnknown.
+    // - durante a reconciliaÃ§Ã£o de PaymentUnknown.
     if (invoice.Status != InvoiceStatus.PaymentProcessing &&
         invoice.Status != InvoiceStatus.PaymentUnknown)
     {
@@ -594,7 +691,7 @@ public sealed class InvoiceRepository : IInvoiceRepository
             payload));
 
     // Persiste o estado da fatura e o evento Outbox
-    // na mesma transação.
+    // na mesma transaÃ§Ã£o.
     try
     {
       await _dbContext.SaveChangesAsync(cancellationToken);
@@ -653,3 +750,5 @@ public sealed class InvoiceRepository : IInvoiceRepository
         ExternalPaymentId = invoice.ExternalPaymentId
       };
 }
+
+

@@ -128,6 +128,18 @@ namespace Comven_VehicleBilling.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("original_invoice_id");
 
+                    b.Property<Guid?>("PaymentReconciliationLockId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("payment_reconciliation_lock_id");
+
+                    b.Property<DateTimeOffset?>("PaymentReconciliationLockedUntil")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("payment_reconciliation_locked_until");
+
+                    b.Property<DateTimeOffset?>("PaymentStartedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("payment_started_at");
+
                     b.Property<DateOnly>("PeriodEnd")
                         .HasColumnType("date")
                         .HasColumnName("period_end");
