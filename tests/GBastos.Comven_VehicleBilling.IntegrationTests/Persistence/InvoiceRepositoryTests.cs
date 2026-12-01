@@ -223,8 +223,8 @@ public sealed class InvoiceRepositoryTests
           () => openPeriodRepository.CreateAsync(command));
 
       Assert.Equal(
-      "O período de faturamento ainda não pode gerar uma fatura.",
-  exception.Message);
+          "O perÃ­odo de faturamento ainda nÃ£o pode gerar uma fatura.",
+          exception.Message);
 
       // Dezembro comeÃƒÂ§ou: novembro estÃƒÂ¡ fechado.
       var closedPeriodRepository = new InvoiceRepository(
@@ -802,11 +802,24 @@ public sealed class InvoiceRepositoryTests
       // 4. Reconcilia utilizando o serviço real.
       await using (var paymentDb = CreateDbContext())
       {
+        var repository = new InvoiceRepository(
+            paymentDb,
+            TimeProvider.System);
+
+        var claims = await repository.ClaimInvoicesForReconciliationAsync(
+            1,
+            TimeSpan.FromMinutes(2),
+            TimeSpan.FromMinutes(1));
+
+        var claim = Assert.Single(claims);
+
         var service = new InvoicePaymentService(
-            new InvoiceRepository(paymentDb, TimeProvider.System),
+            repository,
             restartedProvider);
 
-        var result = await service.PayAsync(invoiceId);
+        var result = await service.ReconcileClaimedAsync(
+            claim.InvoiceId,
+            claim.LockId);
 
         Assert.Equal("Paid", result.Status);
 
@@ -912,9 +925,9 @@ public sealed class InvoiceRepositoryTests
       // Deve consultar a cobranÃ§a existente, sem iniciar outra.
       var secondResult = await secondService.PayAsync(invoiceId);
 
-      Assert.Equal("Paid", secondResult.Status);
+      Assert.Equal("PaymentProcessing", secondResult.Status);
       Assert.Equal(1, provider.ProcessCallCount);
-      Assert.Equal(1, provider.LookupCallCount);
+      Assert.Equal(0, provider.LookupCallCount);
 
       // Libera a primeira solicitaÃ§Ã£o para concluir.
       provider.ReleaseProcess();
@@ -922,10 +935,10 @@ public sealed class InvoiceRepositoryTests
       var firstResult = await firstTask;
 
       Assert.Equal("Paid", firstResult.Status);
-      Assert.Equal(secondResult.ExternalPaymentId, firstResult.ExternalPaymentId);
+      Assert.Equal($"PAY-{invoiceId:N}", firstResult.ExternalPaymentId);
 
       Assert.Equal(1, provider.ProcessCallCount);
-      Assert.Equal(1, provider.LookupCallCount);
+      Assert.Equal(0, provider.LookupCallCount);
 
       // Confirma o estado definitivo persistido no PostgreSQL.
       await using var verificationDb = CreateDbContext();
