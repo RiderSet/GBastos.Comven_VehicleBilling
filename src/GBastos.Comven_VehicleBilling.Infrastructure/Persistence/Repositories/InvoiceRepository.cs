@@ -92,7 +92,7 @@ public sealed class InvoiceRepository : IInvoiceRepository
               now))
       {
         throw new InvalidOperationException(
-            "O perÃ­odo de faturamento ainda nÃ£o pode gerar uma fatura.");
+            "O período de faturamento ainda não pode gerar uma fatura.");
       }
 
       // 5. Busca as operaÃ§Ãµes pendentes do perÃ­odo.

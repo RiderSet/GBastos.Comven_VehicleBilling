@@ -223,7 +223,7 @@ public sealed class InvoiceRepositoryTests
           () => openPeriodRepository.CreateAsync(command));
 
       Assert.Equal(
-          "O perÃ­odo de faturamento ainda nÃ£o pode gerar uma fatura.",
+          "O período de faturamento ainda não pode gerar uma fatura.",
           exception.Message);
 
       // Dezembro comeÃƒÂ§ou: novembro estÃƒÂ¡ fechado.
