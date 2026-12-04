@@ -176,7 +176,8 @@ public sealed class InvoiceRepository : IInvoiceRepository
       // na mesma transaÃ§Ã£o.
       await _dbContext.SaveChangesAsync(cancellationToken);
 
-      await transaction.CommitAsync(cancellationToken);
+      if (transaction is not null)
+        await transaction.CommitAsync(cancellationToken);
 
       return Map(invoice);
     }
@@ -215,9 +216,17 @@ public sealed class InvoiceRepository : IInvoiceRepository
           "IdempotencyKey cannot exceed 200 characters.",
           nameof(command.IdempotencyKey));
 
-    await using var transaction =
-        await _dbContext.Database.BeginTransactionAsync(
-            cancellationToken);
+    var transaction = _dbContext.Database.CurrentTransaction;
+    var ownsTransaction = transaction is null;
+
+    if (ownsTransaction)
+    {
+      transaction = await _dbContext.Database.BeginTransactionAsync(
+          cancellationToken);
+    }
+
+    await using var ownedTransaction =
+        ownsTransaction ? transaction : null;
 
     try
     {
@@ -361,14 +370,19 @@ public sealed class InvoiceRepository : IInvoiceRepository
 
       await _dbContext.SaveChangesAsync(cancellationToken);
 
-      await transaction.CommitAsync(cancellationToken);
+      if (transaction is not null)
+        if (transaction is not null)
+        await transaction.CommitAsync(cancellationToken);
 
       return Map(invoice);
     }
     catch
     {
-      if (_dbContext.Database.CurrentTransaction is not null)
+      if (transaction is not null
+          && _dbContext.Database.CurrentTransaction is not null)
+      {
         await transaction.RollbackAsync(CancellationToken.None);
+      }
 
       throw;
     }
@@ -428,9 +442,17 @@ public sealed class InvoiceRepository : IInvoiceRepository
           "Invoice id cannot be empty.",
           nameof(invoiceId));
 
-    await using var transaction =
-        await _dbContext.Database.BeginTransactionAsync(
-            cancellationToken);
+    var transaction = _dbContext.Database.CurrentTransaction;
+    var ownsTransaction = transaction is null;
+
+    if (ownsTransaction)
+    {
+      transaction = await _dbContext.Database.BeginTransactionAsync(
+          cancellationToken);
+    }
+
+    await using var ownedTransaction =
+        ownsTransaction ? transaction : null;
 
     var invoice = await _dbContext.Invoices
         .FromSqlInterpolated(
@@ -440,13 +462,17 @@ public sealed class InvoiceRepository : IInvoiceRepository
 
     if (invoice is null)
     {
-      await transaction.CommitAsync(cancellationToken);
+      if (ownsTransaction)
+        await transaction!.CommitAsync(cancellationToken);
+
       return null;
     }
 
     if (invoice.Status != InvoiceStatus.PaymentPending)
     {
-      await transaction.CommitAsync(cancellationToken);
+      if (ownsTransaction)
+        await transaction!.CommitAsync(cancellationToken);
+
       return null;
     }
 
@@ -454,7 +480,8 @@ public sealed class InvoiceRepository : IInvoiceRepository
 
     await _dbContext.SaveChangesAsync(cancellationToken);
 
-    await transaction.CommitAsync(cancellationToken);
+    if (ownsTransaction)
+      await transaction!.CommitAsync(cancellationToken);
 
     return Map(invoice);
   }
@@ -626,7 +653,8 @@ public sealed class InvoiceRepository : IInvoiceRepository
         throw new ExternalPaymentIdConflictException(exception);
       }
 
-      await transaction.CommitAsync(cancellationToken);
+      if (transaction is not null)
+        await transaction.CommitAsync(cancellationToken);
 
       return Map(invoice);
     }

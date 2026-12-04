@@ -47,9 +47,7 @@ public sealed class OperationRefundedHandler
             message.EventId == Guid.Empty ||
             message.OperationId == Guid.Empty ||
             message.ExternalOperationId == Guid.Empty ||
-            message.CustomerId == Guid.Empty ||
             string.IsNullOrWhiteSpace(message.OperationType) ||
-            message.Amount <= 0 ||
             message.RefundedAt == default)
         {
             throw new PermanentMessageException(
@@ -76,19 +74,16 @@ public sealed class OperationRefundedHandler
                 $"A operação {message.OperationId} do evento de estorno não foi encontrada.");
         }
 
-        var refundedAtUtc = DateTime.SpecifyKind(
-            message.RefundedAt,
-            DateTimeKind.Utc);
+        var refundedAtUtc = new DateTimeOffset(
+            DateTime.SpecifyKind(message.RefundedAt, DateTimeKind.Utc));
 
         var isConsistent =
             operation.Id == message.OperationId &&
             operation.ExternalOperationId == message.ExternalOperationId &&
-            operation.CustomerId == message.CustomerId &&
             operation.OperationType == eventOperationType.ToString() &&
-            operation.Amount == message.Amount &&
             operation.Status == OperationStatus.Refunded.ToString() &&
             operation.RefundedAt.HasValue &&
-            operation.RefundedAt.Value.UtcDateTime == refundedAtUtc;
+            operation.RefundedAt.Value.ToUniversalTime() == refundedAtUtc;
 
         if (!isConsistent)
         {
@@ -98,11 +93,9 @@ public sealed class OperationRefundedHandler
 
         _logger.LogInformation(
             "Evento {EventId} de estorno confirmado. " +
-            "OperationId={OperationId}, CustomerId={CustomerId}, Amount={Amount}.",
+            "OperationId={OperationId}, ExternalOperationId={ExternalOperationId}.",
             message.EventId,
             message.OperationId,
-            message.CustomerId,
-            message.Amount);
+            message.ExternalOperationId);
     }
 }
-
