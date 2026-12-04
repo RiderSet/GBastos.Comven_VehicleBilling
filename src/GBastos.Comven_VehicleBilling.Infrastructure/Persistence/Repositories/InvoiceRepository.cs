@@ -225,8 +225,14 @@ public sealed class InvoiceRepository : IInvoiceRepository
           cancellationToken);
     }
 
+    var activeTransaction = transaction
+        ?? throw new InvalidOperationException(
+            "Unable to establish an active database transaction.");
+
     await using var ownedTransaction =
-        ownsTransaction ? transaction : null;
+        ownsTransaction ? activeTransaction : null;
+
+    var transactionCommitted = false;
 
     try
     {
@@ -370,18 +376,21 @@ public sealed class InvoiceRepository : IInvoiceRepository
 
       await _dbContext.SaveChangesAsync(cancellationToken);
 
-      if (transaction is not null)
-        if (transaction is not null)
-        await transaction.CommitAsync(cancellationToken);
+      if (ownsTransaction)
+      {
+        await activeTransaction.CommitAsync(cancellationToken);
+        transactionCommitted = true;
+      }
 
       return Map(invoice);
     }
     catch
     {
-      if (transaction is not null
+      if (ownsTransaction
+          && !transactionCommitted
           && _dbContext.Database.CurrentTransaction is not null)
       {
-        await transaction.RollbackAsync(CancellationToken.None);
+        await activeTransaction.RollbackAsync(CancellationToken.None);
       }
 
       throw;
@@ -451,41 +460,69 @@ public sealed class InvoiceRepository : IInvoiceRepository
           cancellationToken);
     }
 
+    var activeTransaction = transaction
+        ?? throw new InvalidOperationException(
+            "Unable to establish an active database transaction.");
+
     await using var ownedTransaction =
-        ownsTransaction ? transaction : null;
+        ownsTransaction ? activeTransaction : null;
 
-    var invoice = await _dbContext.Invoices
-        .FromSqlInterpolated(
-            $"SELECT * FROM invoices WHERE id = {invoiceId} FOR UPDATE")
-        .Include(invoice => invoice.Items)
-        .SingleOrDefaultAsync(cancellationToken);
+    var transactionCommitted = false;
 
-    if (invoice is null)
+    try
     {
+      var invoice = await _dbContext.Invoices
+          .FromSqlInterpolated(
+              $"SELECT * FROM invoices WHERE id = {invoiceId} FOR UPDATE")
+          .Include(invoice => invoice.Items)
+          .SingleOrDefaultAsync(cancellationToken);
+
+      if (invoice is null)
+      {
+        if (ownsTransaction)
+        {
+          await activeTransaction.CommitAsync(cancellationToken);
+          transactionCommitted = true;
+        }
+
+        return null;
+      }
+
+      if (invoice.Status != InvoiceStatus.PaymentPending)
+      {
+        if (ownsTransaction)
+        {
+          await activeTransaction.CommitAsync(cancellationToken);
+          transactionCommitted = true;
+        }
+
+        return null;
+      }
+
+      invoice.StartPayment(_timeProvider.GetUtcNow());
+
+      await _dbContext.SaveChangesAsync(cancellationToken);
+
       if (ownsTransaction)
-        await transaction!.CommitAsync(cancellationToken);
+      {
+        await activeTransaction.CommitAsync(cancellationToken);
+        transactionCommitted = true;
+      }
 
-      return null;
+      return Map(invoice);
     }
-
-    if (invoice.Status != InvoiceStatus.PaymentPending)
+    catch
     {
-      if (ownsTransaction)
-        await transaction!.CommitAsync(cancellationToken);
+      if (ownsTransaction
+          && !transactionCommitted
+          && _dbContext.Database.CurrentTransaction is not null)
+      {
+        await activeTransaction.RollbackAsync(CancellationToken.None);
+      }
 
-      return null;
+      throw;
     }
-
-    invoice.StartPayment(_timeProvider.GetUtcNow());
-
-    await _dbContext.SaveChangesAsync(cancellationToken);
-
-    if (ownsTransaction)
-      await transaction!.CommitAsync(cancellationToken);
-
-    return Map(invoice);
   }
-
   public async Task<IReadOnlyList<InvoiceReconciliationClaim>>
       ClaimInvoicesForReconciliationAsync(
           int batchSize,
