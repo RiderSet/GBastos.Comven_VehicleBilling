@@ -720,6 +720,24 @@ public sealed class InvoiceRepositoryTests
     public override DateTimeOffset GetUtcNow()
         => _utcNow;
   }
+
+  private sealed class MutableTimeProvider : TimeProvider
+  {
+    private DateTimeOffset _utcNow;
+
+    public MutableTimeProvider(DateTimeOffset utcNow)
+    {
+      _utcNow = utcNow;
+    }
+
+    public override DateTimeOffset GetUtcNow() => _utcNow;
+
+    public void Advance(TimeSpan duration)
+    {
+      _utcNow = _utcNow.Add(duration);
+    }
+  }
+
   private static void AddAwaitingInvoiceOperation(
       VehicleBillingDbContext db,
       Guid operationId,
@@ -1121,6 +1139,302 @@ public sealed class InvoiceRepositoryTests
               x.MessageType == "InvoicePaid.v1");
 
       Assert.Equal(1, paidEvents);
+    }
+    finally
+    {
+      await using var cleanupDb = CreateDbContext();
+
+      await CleanupPaymentTestDataAsync(
+          cleanupDb,
+          customerId,
+          invoiceId,
+          operationId);
+    }
+  }
+
+  [Fact]
+  public async Task ClaimInvoicesForReconciliationAsync_ShouldClaimInvoiceOnlyOnce_WhenWorkersRunConcurrently()
+  {
+    var customerId = Guid.NewGuid();
+    var invoiceId = Guid.NewGuid();
+    var operationId = Guid.NewGuid();
+
+    var clock = new MutableTimeProvider(
+        new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero));
+
+    try
+    {
+      // 1. Prepara a fatura no banco de testes.
+      await using (var setupDb = CreateDbContext())
+      {
+        await CreatePaymentTestDataAsync(
+            setupDb,
+            customerId,
+            invoiceId,
+            operationId);
+      }
+
+      // 2. Coloca a fatura em PaymentUnknown.
+      await using (var db = CreateDbContext())
+      {
+        var repository = new InvoiceRepository(db, clock);
+
+        var started = await repository.StartPaymentAsync(invoiceId);
+        Assert.NotNull(started);
+
+        var result = await repository.CompletePaymentAsync(
+            invoiceId,
+            PaymentOutcome.Unknown);
+
+        Assert.Equal("PaymentUnknown", result.Status);
+      }
+
+      // 3. Cria dois workers com DbContexts independentes.
+      await using var firstDb = CreateDbContext();
+      await using var secondDb = CreateDbContext();
+
+      var firstRepository = new InvoiceRepository(firstDb, clock);
+      var secondRepository = new InvoiceRepository(secondDb, clock);
+
+      // 4. Sincroniza o início das duas tentativas.
+      var startGate = new TaskCompletionSource<bool>(
+          TaskCreationOptions.RunContinuationsAsynchronously);
+
+      var firstTask = Task.Run(async () =>
+      {
+        await startGate.Task;
+
+        return await firstRepository.ClaimInvoicesForReconciliationAsync(
+            1,
+            TimeSpan.FromMinutes(2),
+            TimeSpan.FromMinutes(1));
+      });
+
+      var secondTask = Task.Run(async () =>
+      {
+        await startGate.Task;
+
+        return await secondRepository.ClaimInvoicesForReconciliationAsync(
+            1,
+            TimeSpan.FromMinutes(2),
+            TimeSpan.FromMinutes(1));
+      });
+
+      // Libera os dois workers.
+      startGate.SetResult(true);
+
+      var workerResults = await Task.WhenAll(
+          firstTask,
+          secondTask);
+
+      // 5. Somente um worker pode reivindicar a fatura.
+      Assert.Equal(
+          1,
+          workerResults.Sum(x => x.Count));
+
+      Assert.Equal(
+          1,
+          workerResults.Count(x => x.Count == 1));
+
+      Assert.Equal(
+          1,
+          workerResults.Count(x => x.Count == 0));
+
+      var claim = Assert.Single(
+          workerResults.SelectMany(x => x));
+
+      Assert.NotEqual(Guid.Empty, claim.LockId);
+
+      // 6. Confirma o lease persistido diretamente no PostgreSQL.
+      await using var verificationDb = CreateDbContext();
+
+      var persisted = await verificationDb.Invoices
+          .AsNoTracking()
+          .SingleAsync(x => x.Id == invoiceId);
+
+      Assert.Equal(
+          InvoiceStatus.PaymentUnknown,
+          persisted.Status);
+
+      Assert.Equal(
+          claim.LockId,
+          persisted.PaymentReconciliationLockId);
+
+      Assert.Equal(
+          clock.GetUtcNow().AddMinutes(1),
+          persisted.PaymentReconciliationLockedUntil);
+    }
+    finally
+    {
+      // 7. Limpa os dados mesmo se alguma asserção falhar.
+      await using var cleanupDb = CreateDbContext();
+
+      await CleanupPaymentTestDataAsync(
+          cleanupDb,
+          customerId,
+          invoiceId,
+          operationId);
+    }
+  }
+
+  [Fact]
+  public async Task ReconciliationLease_ShouldPreserveNewLease_WhenOldWorkerAttemptsCompletion()
+  {
+    var customerId = Guid.NewGuid();
+    var invoiceId = Guid.NewGuid();
+    var operationId = Guid.NewGuid();
+
+    var clock = new MutableTimeProvider(
+        new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero));
+
+    await using (var setupDb = CreateDbContext())
+    {
+      await CreatePaymentTestDataAsync(
+          setupDb, customerId, invoiceId, operationId);
+    }
+
+    try
+    {
+      // 1. Coloca a fatura em PaymentUnknown.
+      await using (var db = CreateDbContext())
+      {
+        var repository = new InvoiceRepository(db, clock);
+
+        var started = await repository.StartPaymentAsync(invoiceId);
+        Assert.NotNull(started);
+
+        var unknown = await repository.CompletePaymentAsync(
+            invoiceId,
+            PaymentOutcome.Unknown);
+
+        Assert.Equal("PaymentUnknown", unknown.Status);
+      }
+
+      // 2. Worker A obtém o primeiro lease.
+      Guid firstLockId;
+
+      await using (var db = CreateDbContext())
+      {
+        var repository = new InvoiceRepository(db, clock);
+
+        var claims = await repository.ClaimInvoicesForReconciliationAsync(
+            1,
+            TimeSpan.FromMinutes(2),
+            TimeSpan.FromMinutes(1));
+
+        var claim = Assert.Single(claims);
+        firstLockId = claim.LockId;
+      }
+
+      // 3. Enquanto o lease está ativo, Worker B não pode obter a fatura.
+      await using (var db = CreateDbContext())
+      {
+        var repository = new InvoiceRepository(db, clock);
+
+        var claims = await repository.ClaimInvoicesForReconciliationAsync(
+            1,
+            TimeSpan.FromMinutes(2),
+            TimeSpan.FromMinutes(1));
+
+        Assert.Empty(claims);
+      }
+
+      // 4. Simula a expiração do lease de A.
+      clock.Advance(TimeSpan.FromMinutes(1));
+
+      // 5. Worker B obtém um novo lease.
+      Guid secondLockId;
+
+      await using (var db = CreateDbContext())
+      {
+        var repository = new InvoiceRepository(db, clock);
+
+        var claims = await repository.ClaimInvoicesForReconciliationAsync(
+            1,
+            TimeSpan.FromMinutes(2),
+            TimeSpan.FromMinutes(1));
+
+        var claim = Assert.Single(claims);
+        secondLockId = claim.LockId;
+      }
+
+      Assert.NotEqual(firstLockId, secondLockId);
+
+      // 6. Worker A tenta concluir usando seu token expirado.
+      await using (var db = CreateDbContext())
+      {
+        var repository = new InvoiceRepository(db, clock);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => repository.CompletePaymentAsync(
+                invoiceId,
+                PaymentOutcome.Approved,
+                externalPaymentId: "external-payment-old-worker",
+                reconciliationLockId: firstLockId));
+      }
+
+      // 7. Confirma que o lease de B continua intacto no PostgreSQL.
+      await using (var db = CreateDbContext())
+      {
+        var persisted = await db.Invoices
+            .AsNoTracking()
+            .SingleAsync(x => x.Id == invoiceId);
+
+        Assert.Equal(
+            InvoiceStatus.PaymentUnknown,
+            persisted.Status);
+
+        Assert.Equal(
+            secondLockId,
+            persisted.PaymentReconciliationLockId);
+
+        Assert.Equal(
+            clock.GetUtcNow().AddMinutes(1),
+            persisted.PaymentReconciliationLockedUntil);
+
+        Assert.Null(persisted.ExternalPaymentId);
+      }
+
+      // 8. Worker B conclui com seu próprio token.
+      await using (var db = CreateDbContext())
+      {
+        var repository = new InvoiceRepository(db, clock);
+
+        var result = await repository.CompletePaymentAsync(
+            invoiceId,
+            PaymentOutcome.Approved,
+            externalPaymentId: "external-payment-new-worker",
+            reconciliationLockId: secondLockId);
+
+        Assert.Equal("Paid", result.Status);
+      }
+
+      // 9. Verifica o estado final e os eventos persistidos.
+      await using (var db = CreateDbContext())
+      {
+        var persisted = await db.Invoices
+            .AsNoTracking()
+            .SingleAsync(x => x.Id == invoiceId);
+
+        Assert.Equal(InvoiceStatus.Paid, persisted.Status);
+
+        Assert.Equal(
+            "external-payment-new-worker",
+            persisted.ExternalPaymentId);
+
+        Assert.Null(persisted.PaymentReconciliationLockId);
+        Assert.Null(persisted.PaymentReconciliationLockedUntil);
+
+        var messages = await db.OutboxMessages
+            .AsNoTracking()
+            .Where(x => x.AggregateId == invoiceId)
+            .Select(x => x.MessageType)
+            .ToListAsync();
+
+        Assert.Equal(2, messages.Count);
+        Assert.Contains("InvoicePaymentUnknown.v1", messages);
+        Assert.Contains("InvoicePaid.v1", messages);
+      }
     }
     finally
     {
