@@ -68,7 +68,7 @@ public sealed class OperationQueryTests
   {
     await using var db = CreateDbContext();
 
-    var repository = new OperationRepository(db);
+    var repository = new OperationRepository(db, System.TimeProvider.System);
 
     return await repository.CreateAsync(
         NewCommand(customerId, operationType, amount));
@@ -137,7 +137,7 @@ public sealed class OperationQueryTests
 
       await using var db = CreateDbContext();
 
-      var repository = new OperationRepository(db);
+      var repository = new OperationRepository(db, System.TimeProvider.System);
 
       var result = await repository.GetAllAsync(
           customerId,
@@ -178,7 +178,7 @@ public sealed class OperationQueryTests
 
       await using var db = CreateDbContext();
 
-      var repository = new OperationRepository(db);
+      var repository = new OperationRepository(db, System.TimeProvider.System);
 
       var result = await repository.GetAllAsync(
           customerId,
@@ -224,7 +224,7 @@ public sealed class OperationQueryTests
 
       await using var db = CreateDbContext();
 
-      var repository = new OperationRepository(db);
+      var repository = new OperationRepository(db, System.TimeProvider.System);
 
       var result = await repository.GetAllAsync(
           customerId,
@@ -266,7 +266,7 @@ public sealed class OperationQueryTests
 
       await using var db = CreateDbContext();
 
-      var repository = new OperationRepository(db);
+      var repository = new OperationRepository(db, System.TimeProvider.System);
 
       var firstPage = await repository.GetAllAsync(
           customerId,
@@ -327,7 +327,7 @@ public sealed class OperationQueryTests
 
       await using var db = CreateDbContext();
 
-      var repository = new OperationRepository(db);
+      var repository = new OperationRepository(db, System.TimeProvider.System);
 
       var result = await repository.GetAllAsync(
           customerId,
@@ -365,7 +365,7 @@ public sealed class OperationQueryTests
 
       await using var db = CreateDbContext();
 
-      var repository = new OperationRepository(db);
+      var repository = new OperationRepository(db, System.TimeProvider.System);
 
       var result = await repository.GetAllAsync(
           customerId,

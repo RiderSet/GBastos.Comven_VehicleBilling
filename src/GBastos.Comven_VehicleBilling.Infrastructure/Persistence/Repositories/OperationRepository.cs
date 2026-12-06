@@ -16,11 +16,16 @@ namespace Comven_VehicleBilling.Infrastructure.Persistence.Repositories;
 public sealed class OperationRepository : IOperationRepository
 {
   private readonly VehicleBillingDbContext _dbContext;
+  private readonly System.TimeProvider _timeProvider;
 
-  public OperationRepository(VehicleBillingDbContext dbContext)
+  public OperationRepository(
+      VehicleBillingDbContext dbContext,
+      System.TimeProvider timeProvider)
   {
     _dbContext = dbContext
         ?? throw new ArgumentNullException(nameof(dbContext));
+    _timeProvider = timeProvider
+        ?? throw new ArgumentNullException(nameof(timeProvider));
   }
 
   public async Task<RefundOperationResult> RefundAsync(
@@ -108,7 +113,7 @@ public sealed class OperationRepository : IOperationRepository
           "Somente operaÃ§Ãµes prÃ©-pagas podem ser reembolsadas.");
     }
 
-    var utcNow = DateTime.UtcNow;
+    var utcNow = _timeProvider.GetUtcNow().UtcDateTime;
 
     var now = new DateTimeOffset(
         utcNow.Ticks - (utcNow.Ticks % 10),
@@ -261,7 +266,7 @@ public sealed class OperationRepository : IOperationRepository
           operationType,
           amount,
           requestHash,
-          DateTimeOffset.UtcNow);
+          _timeProvider.GetUtcNow());
 
       if (customer.Plan == CustomerPlan.Prepaid)
       {
@@ -278,7 +283,7 @@ public sealed class OperationRepository : IOperationRepository
             amount,
             LedgerEntryType.Debit,
             $"CobranÃ§a da operaÃ§Ã£o {operationType}",
-            DateTimeOffset.UtcNow);
+            _timeProvider.GetUtcNow());
 
         await _dbContext.LedgerEntries.AddAsync(
             ledgerEntry,

@@ -1,8 +1,7 @@
-﻿using Comven_VehicleBilling.Application.Operations;
+using Comven_VehicleBilling.Application.Operations;
 using Comven_VehicleBilling.Domain.Entities;
 using Comven_VehicleBilling.Domain.Enums;
 using Comven_VehicleBilling.Domain.ValueObjects;
-using Comven_VehicleBilling.Infrastructure.Persistence;
 using Comven_VehicleBilling.Infrastructure.Persistence.Repositories;
 using Microsoft.EntityFrameworkCore;
 
@@ -126,14 +125,14 @@ public sealed class OperationIdempotencyTests
             OperationDto first;
             await using (var db = CreateDbContext())
             {
-                first = await new OperationRepository(db)
+                first = await new OperationRepository(db, System.TimeProvider.System)
                     .CreateAsync(command);
             }
 
             OperationDto second;
             await using (var db = CreateDbContext())
             {
-                second = await new OperationRepository(db)
+                second = await new OperationRepository(db, System.TimeProvider.System)
                     .CreateAsync(command);
             }
 
@@ -162,14 +161,14 @@ public sealed class OperationIdempotencyTests
         {
             await using (var db = CreateDbContext())
             {
-                await new OperationRepository(db).CreateAsync(
+                await new OperationRepository(db, System.TimeProvider.System).CreateAsync(
                     NewCommand(externalId, customerId, 70.01m));
             }
 
             await using (var db = CreateDbContext())
             {
                 await Assert.ThrowsAsync<InvalidOperationException>(
-                    () => new OperationRepository(db).CreateAsync(
+                    () => new OperationRepository(db, System.TimeProvider.System).CreateAsync(
                         NewCommand(externalId, customerId, 60.01m)));
             }
 
@@ -215,7 +214,7 @@ public sealed class OperationIdempotencyTests
 
                     await using var db = CreateDbContext();
 
-                    return await new OperationRepository(db)
+                    return await new OperationRepository(db, System.TimeProvider.System)
                         .CreateAsync(command);
                 })
                 .ToArray();
@@ -262,6 +261,148 @@ public sealed class OperationIdempotencyTests
     }
 
   [Fact]
+  public async Task Twenty_concurrent_refund_requests_must_credit_only_once()
+  {
+    const int requestCount = 20;
+    const decimal initialBalance = 120.01m;
+    const decimal operationAmount = 70.01m;
+    const decimal balanceAfterCharge = 50.00m;
+
+    var customerId = await CreateCustomerAsync(
+        CustomerPlan.Prepaid,
+        initialBalance);
+
+    var externalId = Guid.NewGuid();
+
+    try
+    {
+      // Primeiro cria uma operação efetivamente cobrada.
+      OperationDto createdOperation;
+
+      await using (var db = CreateDbContext())
+      {
+        createdOperation = await new OperationRepository(db, System.TimeProvider.System)
+            .CreateAsync(
+                NewCommand(
+                    externalId,
+                    customerId,
+                    operationAmount));
+      }
+
+      Assert.Equal("Charged", createdOperation.Status);
+
+      // Confirma o saldo antes de iniciar os estornos.
+      await using (var db = CreateDbContext())
+      {
+        var customer = await db.Customers
+            .AsNoTracking()
+            .SingleAsync(x => x.Id == customerId);
+
+        Assert.Equal(balanceAfterCharge, customer.Balance.Amount);
+      }
+
+      // Sincroniza as vinte chamadas para iniciar em conjunto.
+      var start = new TaskCompletionSource<bool>(
+          TaskCreationOptions.RunContinuationsAsynchronously);
+
+      var tasks = Enumerable.Range(0, requestCount)
+          .Select(async _ =>
+          {
+            await start.Task;
+
+            await using var db = CreateDbContext();
+
+            return await new OperationRepository(db, System.TimeProvider.System)
+                      .RefundAsync(createdOperation.Id);
+          })
+          .ToArray();
+
+      start.SetResult(true);
+
+      var results = await Task.WhenAll(tasks);
+
+      Assert.Equal(requestCount, results.Length);
+
+      // Todas as chamadas devem retornar a mesma operação.
+      Assert.All(
+          results,
+          result =>
+          {
+            Assert.Equal(
+                      createdOperation.Id,
+                      result.Operation.Id);
+
+            Assert.Equal(
+                      "Refunded",
+                      result.Operation.Status);
+          });
+
+      // Exatamente uma chamada realizou o estorno.
+      Assert.Single(
+          results,
+          result => !result.AlreadyRefunded);
+
+      // As outras chamadas reconheceram o estorno existente.
+      Assert.Equal(
+          requestCount - 1,
+          results.Count(result => result.AlreadyRefunded));
+
+      await using var verifyDb = CreateDbContext();
+
+      // Verifica a operação persistida.
+      var operation = await verifyDb.Operations
+          .AsNoTracking()
+          .SingleAsync(x => x.Id == createdOperation.Id);
+
+      Assert.Equal(OperationStatus.Refunded, operation.Status);
+      Assert.Equal(operationAmount, operation.Amount.Amount);
+
+      // Verifica o saldo final.
+      var finalCustomer = await verifyDb.Customers
+          .AsNoTracking()
+          .SingleAsync(x => x.Id == customerId);
+
+      Assert.Equal(initialBalance, finalCustomer.Balance.Amount);
+
+      // Deve existir um débito original e somente um crédito de estorno.
+      var ledgerEntries = await verifyDb.LedgerEntries
+          .AsNoTracking()
+          .Where(x => x.OperationId == createdOperation.Id)
+          .ToListAsync();
+
+      Assert.Equal(2, ledgerEntries.Count);
+
+      var debitEntries = ledgerEntries
+          .Where(x => x.Type == LedgerEntryType.Debit)
+          .ToList();
+
+      var refundEntries = ledgerEntries
+          .Where(x => x.Type == LedgerEntryType.Credit)
+          .ToList();
+
+      var debitEntry = Assert.Single(debitEntries);
+      var refundEntry = Assert.Single(refundEntries);
+
+      Assert.Equal(operationAmount, debitEntry.Amount.Amount);
+      Assert.Equal(operationAmount, refundEntry.Amount.Amount);
+
+      // Deve existir somente um evento de estorno na Outbox.
+      var refundMessages = await verifyDb.OutboxMessages
+          .AsNoTracking()
+          .Where(x =>
+              x.AggregateId == createdOperation.Id &&
+              x.MessageType == "OperationRefunded.v1")
+          .ToListAsync();
+
+      Assert.Single(refundMessages);
+    }
+    finally
+    {
+      await CleanupAsync(externalId, customerId);
+    }
+  }
+
+  [Fact]
   public async Task Concurrent_different_operations_must_not_overdraw_balance()
   {
     const decimal operationAmount = 70.01m;
@@ -284,7 +425,7 @@ public sealed class OperationIdempotencyTests
 
         try
         {
-          await new OperationRepository(db).CreateAsync(
+          await new OperationRepository(db, System.TimeProvider.System).CreateAsync(
               NewCommand(externalId, customerId, operationAmount));
 
           return true;
@@ -365,7 +506,7 @@ public sealed class OperationIdempotencyTests
 
         try
         {
-          return await new OperationRepository(db).CreateAsync(
+          return await new OperationRepository(db, System.TimeProvider.System).CreateAsync(
               NewCommand(externalId, customerId, operationAmount));
         }
         catch (InvalidOperationException)
@@ -439,7 +580,7 @@ public sealed class OperationIdempotencyTests
       await using (var db = CreateDbContext())
       {
         await Assert.ThrowsAsync<InvalidOperationException>(
-            () => new OperationRepository(db).CreateAsync(
+            () => new OperationRepository(db, System.TimeProvider.System).CreateAsync(
                 NewCommand(externalId, customerId, operationAmount)));
       }
 
@@ -497,7 +638,7 @@ public sealed class OperationIdempotencyTests
 
             await using (var db = CreateDbContext())
             {
-                result = await new OperationRepository(db).CreateAsync(
+                result = await new OperationRepository(db, System.TimeProvider.System).CreateAsync(
                     NewCommand(externalId, customerId, operationAmount));
             }
 
@@ -558,7 +699,7 @@ public sealed class OperationIdempotencyTests
 
             await using (var db = CreateDbContext())
             {
-                result = await new OperationRepository(db).CreateAsync(
+                result = await new OperationRepository(db, System.TimeProvider.System).CreateAsync(
                     NewCommand(externalId, customerId, operationAmount));
             }
 

@@ -743,6 +743,168 @@ public sealed class InvoiceRepositoryTests
   }
 
   [Fact]
+  public async Task CreateAsync_ShouldGenerateOnlyOneInvoice_WhenRequestsAreConcurrent()
+  {
+    const int requestCount = 20;
+
+    var customerId = Guid.NewGuid();
+    var operation1Id = Guid.NewGuid();
+    var operation2Id = Guid.NewGuid();
+
+    var command = new CreateInvoiceCommand(
+        customerId,
+        new DateOnly(2026, 11, 23));
+
+    var testClock = new FixedTimeProvider(
+        new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero));
+
+    try
+    {
+      // 1. Prepara o cliente e as operações.
+      await using (var setupDb = CreateDbContext())
+      {
+        setupDb.Customers.Add(new Customer(
+            customerId,
+            $"Concurrent Invoice Test {customerId:N}",
+            CustomerPlan.Postpaid,
+            Money.Zero,
+            new DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero)));
+
+        AddAwaitingInvoiceOperation(
+            setupDb,
+            operation1Id,
+            customerId,
+            OperationType.VehicleConsultation,
+            12.50m,
+            new DateTimeOffset(2026, 11, 5, 12, 0, 0, TimeSpan.Zero));
+
+        AddAwaitingInvoiceOperation(
+            setupDb,
+            operation2Id,
+            customerId,
+            OperationType.CrlveIssuance,
+            45.00m,
+            new DateTimeOffset(2026, 11, 20, 12, 0, 0, TimeSpan.Zero));
+
+        await setupDb.SaveChangesAsync();
+      }
+
+      // 2. Libera as 20 requisições simultaneamente.
+      var start = new TaskCompletionSource<bool>(
+          TaskCreationOptions.RunContinuationsAsynchronously);
+
+      var tasks = Enumerable.Range(0, requestCount)
+          .Select(async _ =>
+          {
+            await start.Task;
+
+            await using var db = CreateDbContext();
+
+            var repository = new InvoiceRepository(db, testClock);
+
+            return await repository.CreateAsync(command);
+          })
+          .ToArray();
+
+      start.SetResult(true);
+
+      var results = await Task.WhenAll(tasks);
+
+      // 3. Todas as requisições devem retornar a mesma fatura.
+      Assert.Equal(requestCount, results.Length);
+
+      var invoiceId = results[0].Id;
+
+      Assert.All(
+          results,
+          result => Assert.Equal(invoiceId, result.Id));
+
+      Assert.All(
+          results,
+          result => Assert.Equal(57.50m, result.Amount));
+
+      // 4. Confirma o estado persistido no PostgreSQL.
+      await using var verificationDb = CreateDbContext();
+
+      var invoices = await verificationDb.Invoices
+          .AsNoTracking()
+          .Where(x =>
+              x.CustomerId == customerId &&
+              x.PeriodStart == new DateOnly(2026, 11, 1) &&
+              x.PeriodEnd == new DateOnly(2026, 12, 1) &&
+              x.OriginalInvoiceId == null)
+          .ToListAsync();
+
+      var invoice = Assert.Single(invoices);
+
+      Assert.Equal(invoiceId, invoice.Id);
+
+      Assert.Equal(
+          2,
+          await verificationDb.InvoiceItems.CountAsync(
+              x => x.InvoiceId == invoiceId));
+
+      var operations = await verificationDb.Operations
+          .AsNoTracking()
+          .Where(x => x.CustomerId == customerId)
+          .ToListAsync();
+
+      Assert.Equal(2, operations.Count);
+
+      Assert.All(
+          operations,
+          operation =>
+          {
+            Assert.Equal(OperationStatus.Invoiced, operation.Status);
+            Assert.Equal(invoiceId, operation.InvoiceId);
+          });
+
+      // 5. Deve existir somente um evento InvoiceCreated.v1.
+      var invoiceCreatedEvents = await verificationDb.OutboxMessages
+          .CountAsync(x =>
+              x.AggregateId == invoiceId &&
+              x.MessageType == "InvoiceCreated.v1");
+
+      Assert.Equal(1, invoiceCreatedEvents);
+    }
+    finally
+    {
+      // 6. Limpeza mesmo se alguma asserção ou requisição falhar.
+      await using var cleanupDb = CreateDbContext();
+
+      var invoiceIds = await cleanupDb.Invoices
+          .Where(x => x.CustomerId == customerId)
+          .Select(x => x.Id)
+          .ToListAsync();
+
+      if (invoiceIds.Count > 0)
+      {
+        await cleanupDb.OutboxMessages
+            .Where(x =>
+                x.AggregateId.HasValue &&
+                invoiceIds.Contains(x.AggregateId.Value))
+            .ExecuteDeleteAsync();
+      }
+
+      await cleanupDb.InvoiceItems
+          .Where(x => x.Invoice.CustomerId == customerId)
+          .ExecuteDeleteAsync();
+
+      await cleanupDb.Operations
+          .Where(x => x.CustomerId == customerId)
+          .ExecuteDeleteAsync();
+
+      await cleanupDb.Invoices
+          .Where(x => x.CustomerId == customerId)
+          .ExecuteDeleteAsync();
+
+      await cleanupDb.Customers
+          .Where(x => x.Id == customerId)
+          .ExecuteDeleteAsync();
+    }
+  }
+
+  [Fact]
   public async Task PayAsync_ShouldReconcileUnknownPayment_AfterProviderRecreation()
   {
     var customerId = Guid.NewGuid();
