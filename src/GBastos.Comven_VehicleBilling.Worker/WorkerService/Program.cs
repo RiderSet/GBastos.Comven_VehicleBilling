@@ -1,4 +1,4 @@
-﻿using Comven_VehicleBilling.Infrastructure.Persistence;
+using Comven_VehicleBilling.Infrastructure.Persistence;
 using Comven_VehicleBilling.Worker.Workers;
 using Comven_VehicleBilling.WorkerService;
 using Comven_VehicleBilling.Application;
@@ -65,6 +65,7 @@ builder.Services.AddScoped<IOperationCreatedHandler, OperationCreatedHandler>();
 builder.Services.AddScoped<OperationRefundedHandler>();
 builder.Services.AddScoped<InvoiceCreatedHandler>();
 builder.Services.AddScoped<SupplementaryInvoiceCreatedHandler>();
+builder.Services.AddScoped<PaymentEmailNotificationHandler>();
 
 // ConfiguraÃ§Ãµes centralizadas do consumidor RabbitMQ.
 builder.Services.AddSingleton<RabbitMqConsumerOptions>(serviceProvider =>
@@ -73,6 +74,15 @@ builder.Services.AddSingleton<RabbitMqConsumerOptions>(serviceProvider =>
 // Publica eventos da Outbox e consome eventos com Inbox/idempotÃƒÆ’Ã‚Âªncia.
 builder.Services.AddHostedService<OutboxWorker>();
 builder.Services.AddHostedService<RabbitMqConsumer>();
+
+// Consumidor independente dos eventos financeiros.
+builder.Services.AddSingleton<Microsoft.Extensions.Hosting.IHostedService>(
+    serviceProvider => new RabbitMqConsumer(
+        serviceProvider.GetRequiredService<Microsoft.Extensions.DependencyInjection.IServiceScopeFactory>(),
+        serviceProvider.GetRequiredService<Microsoft.Extensions.Logging.ILogger<RabbitMqConsumer>>(),
+        RabbitMqConsumerOptions.FromConfiguration(
+            serviceProvider.GetRequiredService<IConfiguration>(),
+            payment: true)));
 builder.Services.AddHostedService<InvoiceReconciliationWorker>();
 
 var host = builder.Build();

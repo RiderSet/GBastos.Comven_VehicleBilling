@@ -1,8 +1,9 @@
-using Comven_VehicleBilling.Application.BalanceCredits;
+﻿using Comven_VehicleBilling.Application.BalanceCredits;
 using Comven_VehicleBilling.Application.Customers;
 using Comven_VehicleBilling.Application.Invoices;
 using Comven_VehicleBilling.Application.Operations;
 using Comven_VehicleBilling.Application.Statements;
+using Comven_VehicleBilling.Application.EmailNotifications;
 using FluentValidation;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -19,9 +20,11 @@ public static class DependencyInjection
     services.AddScoped<InvoiceService>();
     services.AddScoped<InvoicePaymentService>();
     services.AddScoped<BalanceCreditService>();
+    services.AddScoped<PaymentEmailNotificationService>();
 
     services.AddValidatorsFromAssemblyContaining<OperationService>();
 
     return services;
   }
 }
+

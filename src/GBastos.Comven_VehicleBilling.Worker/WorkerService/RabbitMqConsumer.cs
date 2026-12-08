@@ -289,37 +289,57 @@ public sealed class RabbitMqConsumer : BackgroundService
       {
         var messageType = args.BasicProperties.Type;
 
-        switch (messageType)
+        if (_options.IsPaymentConsumer)
         {
-          case "OperationCreated.v1":
-            await services
-                .GetRequiredService<IOperationCreatedHandler>()
-                .HandleAsync(args.Body, cancellationToken);
-            break;
+            switch (messageType)
+            {
+                case "InvoicePaid.v1":
+                case "InvoicePaymentFailed.v1":
+                case "InvoicePaymentUnknown.v1":
+                    await services
+                        .GetRequiredService<PaymentEmailNotificationHandler>()
+                        .HandleAsync(
+                            args.Body,
+                            messageType!,
+                            cancellationToken);
+                    break;
 
-          case "OperationRefunded.v1":
-            await services
-                .GetRequiredService<OperationRefundedHandler>()
-                .HandleAsync(args.Body, cancellationToken);
-            break;
+                default:
+                    throw new PermanentMessageException(
+                        $"Tipo de mensagem financeira não suportado: {messageType ?? "(vazio)"}.");
+            }
+        } else {
+            switch (messageType)
+            {
+                case "OperationCreated.v1":
+                    await services
+                        .GetRequiredService<IOperationCreatedHandler>()
+                        .HandleAsync(args.Body, cancellationToken);
+                    break;
 
-          case "InvoiceCreated.v1":
-            await services
-                .GetRequiredService<InvoiceCreatedHandler>()
-                .HandleAsync(args.Body, cancellationToken);
-            break;
+                case "OperationRefunded.v1":
+                    await services
+                        .GetRequiredService<OperationRefundedHandler>()
+                        .HandleAsync(args.Body, cancellationToken);
+                    break;
 
-          case "SupplementaryInvoiceCreated.v1":
-            await services
-                .GetRequiredService<SupplementaryInvoiceCreatedHandler>()
-                .HandleAsync(args.Body, cancellationToken);
-            break;
+                case "InvoiceCreated.v1":
+                    await services
+                        .GetRequiredService<InvoiceCreatedHandler>()
+                        .HandleAsync(args.Body, cancellationToken);
+                    break;
 
-          default:
-            throw new PermanentMessageException(
-                $"Tipo de mensagem nÃ£o suportado: {messageType ?? "(vazio)"}.");
+                case "SupplementaryInvoiceCreated.v1":
+                    await services
+                        .GetRequiredService<SupplementaryInvoiceCreatedHandler>()
+                        .HandleAsync(args.Body, cancellationToken);
+                    break;
+
+                default:
+                    throw new PermanentMessageException(
+                        $"Tipo de mensagem não suportado: {messageType ?? "(vazio)"}.");
+            }
         }
-
         await dbContext.SaveChangesAsync(cancellationToken);
 
         _logger.LogInformation(

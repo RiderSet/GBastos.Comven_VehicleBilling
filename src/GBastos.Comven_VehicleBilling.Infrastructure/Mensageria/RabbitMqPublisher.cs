@@ -13,6 +13,7 @@ public sealed class RabbitMqPublisher : IAsyncDisposable
   private readonly string _queueName;
   private readonly string _paymentQueueName;
   private readonly string _deadLetterExchange;
+  private readonly string _paymentDeadLetterExchange;
   private readonly SemaphoreSlim _publishLock = new(1, 1);
 
   private IConnection? _connection;
@@ -42,8 +43,17 @@ public sealed class RabbitMqPublisher : IAsyncDisposable
     }
 
     _deadLetterExchange =
+
         configuration["RABBITMQ_DEAD_LETTER_EXCHANGE"]
+
         ?? "vehicle-billing.dlx";
+
+
+    _paymentDeadLetterExchange =
+
+        configuration["RABBITMQ_PAYMENT_DEAD_LETTER_EXCHANGE"]
+
+        ?? "vehicle-billing-payment.dlx";
 
     var user = configuration["RABBITMQ_USER"];
     var password = configuration["RABBITMQ_PASSWORD"];
@@ -200,7 +210,7 @@ public sealed class RabbitMqPublisher : IAsyncDisposable
     autoDelete: false,
     arguments: new Dictionary<string, object?>
     {
-      ["x-dead-letter-exchange"] = _deadLetterExchange
+      ["x-dead-letter-exchange"] = _paymentDeadLetterExchange
     },
     cancellationToken: cancellationToken);
 

@@ -1220,7 +1220,7 @@ public sealed class InvoiceRepositoryTests
             TimeSpan.FromMinutes(1));
       });
 
-      // Libera os dois workers.
+      // Libera os dois workers. 
       startGate.SetResult(true);
 
       var workerResults = await Task.WhenAll(

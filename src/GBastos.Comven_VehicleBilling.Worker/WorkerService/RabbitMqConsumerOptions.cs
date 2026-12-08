@@ -1,10 +1,12 @@
-﻿using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Configuration;
 
 namespace Comven_VehicleBilling.WorkerService;
 
 public sealed class RabbitMqConsumerOptions
 {
     public string QueueName { get; init; } = "vehicle-billing-events";
+
+    public bool IsPaymentConsumer { get; init; }
 
     public string ConsumerName { get; init; } = "vehicle-billing-worker";
 
@@ -36,12 +38,20 @@ public sealed class RabbitMqConsumerOptions
     ];
 
     public static RabbitMqConsumerOptions FromConfiguration(
-        IConfiguration configuration)
+        IConfiguration configuration,
+        bool payment = false)
     {
         ArgumentNullException.ThrowIfNull(configuration);
 
-        var queueName = GetString(
-            configuration, "RABBITMQ_QUEUE", "vehicle-billing-events");
+        var queueName = payment
+            ? GetString(
+                configuration,
+                "RABBITMQ_PAYMENT_QUEUE",
+                "vehicle-billing-payment-events")
+            : GetString(
+                configuration,
+                "RABBITMQ_QUEUE",
+                "vehicle-billing-events");
 
         var retryIntervals = GetRetryIntervals(configuration);
 
@@ -67,10 +77,17 @@ public sealed class RabbitMqConsumerOptions
         {
             QueueName = queueName,
 
-            ConsumerName = GetString(
-                configuration,
-                "RABBITMQ_CONSUMER_NAME",
-                "vehicle-billing-worker"),
+            IsPaymentConsumer = payment,
+
+            ConsumerName = payment
+                ? GetString(
+                    configuration,
+                    "RABBITMQ_PAYMENT_CONSUMER_NAME",
+                    "vehicle-billing-payment-worker")
+                : GetString(
+                    configuration,
+                    "RABBITMQ_CONSUMER_NAME",
+                    "vehicle-billing-worker"),
 
             MaxRetryAttempts = maxRetryAttempts,
 
@@ -79,15 +96,25 @@ public sealed class RabbitMqConsumerOptions
                 "RABBITMQ_RETRY_HEADER",
                 "x-retry-count"),
 
-            DeadLetterExchange = GetString(
-                configuration,
-                "RABBITMQ_DEAD_LETTER_EXCHANGE",
-                "vehicle-billing.dlx"),
+            DeadLetterExchange = payment
+                ? GetString(
+                    configuration,
+                    "RABBITMQ_PAYMENT_DEAD_LETTER_EXCHANGE",
+                    "vehicle-billing-payment.dlx")
+                : GetString(
+                    configuration,
+                    "RABBITMQ_DEAD_LETTER_EXCHANGE",
+                    "vehicle-billing.dlx"),
 
-            DeadLetterQueue = GetString(
-                configuration,
-                "RABBITMQ_DEAD_LETTER_QUEUE",
-                "vehicle-billing-events.dlq"),
+            DeadLetterQueue = payment
+                ? GetString(
+                    configuration,
+                    "RABBITMQ_PAYMENT_DEAD_LETTER_QUEUE",
+                    "vehicle-billing-payment-events.dlq")
+                : GetString(
+                    configuration,
+                    "RABBITMQ_DEAD_LETTER_QUEUE",
+                    "vehicle-billing-events.dlq"),
 
             HostName = configuration["RABBITMQ_HOST"],
             UserName = configuration["RABBITMQ_USER"],
@@ -107,7 +134,6 @@ public sealed class RabbitMqConsumerOptions
             RetryQueues = retryQueues
         };
     }
-
     private static string GetString(
         IConfiguration configuration,
         string key,

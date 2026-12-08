@@ -1,4 +1,4 @@
-using Comven_VehicleBilling.Infrastructure.PaymentsProvider;
+﻿using Comven_VehicleBilling.Infrastructure.PaymentsProvider;
 using Comven_VehicleBilling.Application.Abstractions.Payments;
 using Comven_VehicleBilling.Application.Abstractions.Persistence;
 using Comven_VehicleBilling.Application.Abstractions.Billing;
@@ -34,6 +34,7 @@ public static class DependencyInjection
     services.AddSingleton<TimeProvider>(TimeProvider.System);
     services.AddScoped<IInvoiceRepository, InvoiceRepository>();
     services.AddScoped<IStatementRepository, StatementRepository>();
+    services.AddScoped<IEmailNotificationRepository, EmailNotificationRepository>();
 
     return services;
   }
@@ -48,13 +49,14 @@ public static class DependencyInjection
     if (string.IsNullOrWhiteSpace(connectionString))
     {
       throw new InvalidOperationException(
-          "A connectionstring 'DefaultConnection' nÃ£o foi configurada.");
+          "A connectionstring 'DefaultConnection' nÃƒÂ£o foi configurada.");
     }
 
     services.AddDbContextFactory<VehicleBillingDbContext>(options =>
     options.UseNpgsql(connectionString));
   }
 }
+
 
 
 
