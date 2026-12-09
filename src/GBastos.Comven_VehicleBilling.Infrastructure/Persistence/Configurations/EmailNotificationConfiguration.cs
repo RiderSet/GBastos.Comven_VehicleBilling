@@ -57,6 +57,7 @@ public sealed class EmailNotificationConfiguration
             .HasColumnName("status")
             .HasConversion<int>()
             .HasDefaultValue(EmailNotificationStatus.Pending)
+            .HasSentinel((EmailNotificationStatus)0)
             .IsRequired();
 
         builder.Property(notification => notification.CreatedAt)
@@ -112,3 +113,4 @@ public sealed class EmailNotificationConfiguration
         .HasDatabaseName("ix_email_notifications_pending");
     }
 }
+
