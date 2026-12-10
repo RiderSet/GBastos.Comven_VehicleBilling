@@ -1,7 +1,11 @@
-﻿using Comven_VehicleBilling.Infrastructure.PaymentsProvider;
+using Comven_VehicleBilling.Infrastructure.PaymentsProvider;
 using Comven_VehicleBilling.Application.Abstractions.Payments;
 using Comven_VehicleBilling.Application.Abstractions.Persistence;
 using Comven_VehicleBilling.Application.Abstractions.Billing;
+using Comven_VehicleBilling.Application.Abstractions.Email;
+using Comven_VehicleBilling.Infrastructure.Email;
+using Comven_VehicleBilling.Infrastructure.Email.Authentication;
+using Comven_VehicleBilling.Infrastructure.Email.Configuration;
 using Comven_VehicleBilling.Infrastructure.BillingsProvider;
 using Comven_VehicleBilling.Infrastructure.Inbox;
 using Comven_VehicleBilling.Infrastructure.Mensageria;
@@ -20,6 +24,22 @@ public static class DependencyInjection
       IConfiguration configuration)
   {
     AddPersistence(services, configuration);
+    services.Configure<SmtpEmailOptions>(options =>
+{
+    var section = configuration.GetSection(SmtpEmailOptions.SectionName);
+
+    options.Host = section["Host"] ?? options.Host;
+
+    if (int.TryParse(section["Port"], out var port) && port > 0)
+        options.Port = port;
+
+    options.SenderAddress = section["SenderAddress"] ?? options.SenderAddress;
+    options.ClientId = section["ClientId"] ?? options.ClientId;
+    options.CacheDirectory = section["CacheDirectory"] ?? options.CacheDirectory;
+});
+
+    services.AddSingleton<MicrosoftTokenProvider>();
+    services.AddScoped<IEmailSender, SmtpEmailSender>();
 
     services.AddScoped<IUnitOfWork, UnitOfWork>();
 

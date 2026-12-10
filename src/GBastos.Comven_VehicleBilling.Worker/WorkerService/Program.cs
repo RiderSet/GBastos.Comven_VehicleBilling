@@ -1,4 +1,5 @@
 using Comven_VehicleBilling.Infrastructure.Persistence;
+using Comven_VehicleBilling.Infrastructure.Email.Authentication;
 using Comven_VehicleBilling.Worker.Workers;
 using Comven_VehicleBilling.WorkerService;
 using Comven_VehicleBilling.Application;
@@ -87,8 +88,22 @@ builder.Services.AddHostedService<InvoiceReconciliationWorker>();
 
 var host = builder.Build();
 
+// Autenticação Microsoft sob demanda, sem iniciar os workers.
+if (Array.Exists(
+    args,
+    argument => string.Equals(
+        argument,
+        "--authenticate-email",
+        StringComparison.OrdinalIgnoreCase)))
+{
+    using var scope = host.Services.CreateScope();
+
+    var tokenProvider = scope.ServiceProvider
+        .GetRequiredService<MicrosoftTokenProvider>();
+
+    await tokenProvider.AuthenticateInteractivelyAsync();
+
+    return;
+}
+
 await host.RunAsync();
-
-
-
-

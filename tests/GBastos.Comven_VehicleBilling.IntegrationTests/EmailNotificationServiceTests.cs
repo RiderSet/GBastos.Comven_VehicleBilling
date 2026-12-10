@@ -55,7 +55,7 @@ public sealed class EmailNotificationServiceTests
       await db.SaveChangesAsync();
 
       var customerRepository = new CustomerRepository(db);
-      var notificationRepository = new EmailNotificationRepository(db);
+      var notificationRepository = new EmailNotificationRepository(db, new FixedTimeProvider(expectedCreatedAt));
 
       var service = new PaymentEmailNotificationService(
           customerRepository,
