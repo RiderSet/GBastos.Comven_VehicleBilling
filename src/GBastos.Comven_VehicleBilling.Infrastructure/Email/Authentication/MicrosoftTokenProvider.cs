@@ -128,10 +128,13 @@ public sealed class MicrosoftTokenProvider
 
         Directory.CreateDirectory(cacheDirectory);
 
-        var application = PublicClientApplicationBuilder
-            .Create(_options.ClientId)
-            .WithAuthority(Authority)
-            .Build();
+var httpClientFactory = new VehicleBillingMsalHttpClientFactory();
+
+var application = PublicClientApplicationBuilder
+    .Create(_options.ClientId)
+    .WithAuthority(Authority)
+    .WithHttpClientFactory(httpClientFactory)
+    .Build();
 
         var storageProperties =
             new StorageCreationPropertiesBuilder(
@@ -150,11 +153,15 @@ public sealed class MicrosoftTokenProvider
             "Cache persistente MSAL inicializado em {CacheDirectory}.",
             cacheDirectory);
 
-        return new MsalClientState(application, cacheHelper);
+        return new MsalClientState(
+    application,
+    cacheHelper,
+    httpClientFactory);
     }
 
-    private sealed record MsalClientState(
-        IPublicClientApplication Application,
-        MsalCacheHelper CacheHelper);
+private sealed record MsalClientState(
+    IPublicClientApplication Application,
+    MsalCacheHelper CacheHelper,
+    VehicleBillingMsalHttpClientFactory HttpClientFactory);
 }
 
