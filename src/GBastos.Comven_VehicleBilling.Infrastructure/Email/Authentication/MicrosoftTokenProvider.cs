@@ -128,13 +128,13 @@ public sealed class MicrosoftTokenProvider
 
         Directory.CreateDirectory(cacheDirectory);
 
-var httpClientFactory = new VehicleBillingMsalHttpClientFactory();
+        var httpClientFactory = new VehicleBillingMsalHttpClientFactory();
 
-var application = PublicClientApplicationBuilder
-    .Create(_options.ClientId)
-    .WithAuthority(Authority)
-    .WithHttpClientFactory(httpClientFactory)
-    .Build();
+        var application = PublicClientApplicationBuilder
+            .Create(_options.ClientId)
+            .WithAuthority(Authority)
+            .WithHttpClientFactory(httpClientFactory)
+            .Build();
 
         var storageProperties =
             new StorageCreationPropertiesBuilder(
@@ -154,14 +154,14 @@ var application = PublicClientApplicationBuilder
             cacheDirectory);
 
         return new MsalClientState(
-    application,
-    cacheHelper,
-    httpClientFactory);
+            application,
+            cacheHelper,
+            httpClientFactory);
     }
 
-private sealed record MsalClientState(
-    IPublicClientApplication Application,
-    MsalCacheHelper CacheHelper,
-    VehicleBillingMsalHttpClientFactory HttpClientFactory);
+    private sealed record MsalClientState(
+        IPublicClientApplication Application,
+        MsalCacheHelper CacheHelper,
+        VehicleBillingMsalHttpClientFactory HttpClientFactory);
 }
 

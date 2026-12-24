@@ -85,6 +85,7 @@ builder.Services.AddSingleton<Microsoft.Extensions.Hosting.IHostedService>(
             serviceProvider.GetRequiredService<IConfiguration>(),
             payment: true)));
 builder.Services.AddHostedService<InvoiceReconciliationWorker>();
+builder.Services.AddHostedService<EmailNotificationWorker>();
 
 var host = builder.Build();
 
