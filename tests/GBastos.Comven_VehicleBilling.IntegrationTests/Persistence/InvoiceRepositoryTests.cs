@@ -634,6 +634,374 @@ public sealed class InvoiceRepositoryTests
     return new VehicleBillingDbContext(options);
   }
 
+  [Fact]
+  public async Task GetByIdAsync_ShouldReturnInvoiceWithItems()
+  {
+    var connectionString =
+        Environment.GetEnvironmentVariable(
+            "VEHICLE_BILLING_TEST_CONNECTION_STRING");
+
+    Assert.False(string.IsNullOrWhiteSpace(connectionString));
+
+    var options = new DbContextOptionsBuilder<VehicleBillingDbContext>()
+        .UseNpgsql(connectionString)
+        .Options;
+
+    var customerId = Guid.NewGuid();
+    var invoiceId = Guid.NewGuid();
+    var operationId = Guid.NewGuid();
+
+    await using var db = new VehicleBillingDbContext(options);
+
+    try
+    {
+      await CreatePaymentTestDataAsync(
+          db, customerId, invoiceId, operationId);
+
+      var repository = new InvoiceRepository(
+          db,
+          TimeProvider.System);
+
+      var result = await repository.GetByIdAsync(invoiceId);
+
+      Assert.NotNull(result);
+      Assert.Equal(invoiceId, result.Id);
+      Assert.Equal(customerId, result.CustomerId);
+      Assert.Equal(12.50m, result.Amount);
+      Assert.Equal("PaymentPending", result.Status);
+      Assert.Single(result.Items);
+
+      Assert.Equal(operationId, result.Items[0].OperationId);
+      Assert.Equal(12.50m, result.Items[0].Amount);
+    }
+    finally
+    {
+      await CleanupPaymentTestDataAsync(
+          db, customerId, invoiceId, operationId);
+    }
+  }
+
+  [Fact]
+  public async Task GetByIdAsync_ShouldReturnNull_WhenInvoiceDoesNotExist()
+  {
+    var connectionString =
+        Environment.GetEnvironmentVariable(
+            "VEHICLE_BILLING_TEST_CONNECTION_STRING");
+
+    Assert.False(string.IsNullOrWhiteSpace(connectionString));
+
+    var options = new DbContextOptionsBuilder<VehicleBillingDbContext>()
+        .UseNpgsql(connectionString)
+        .Options;
+
+    await using var db = new VehicleBillingDbContext(options);
+
+    var repository = new InvoiceRepository(
+        db,
+        TimeProvider.System);
+
+    var result = await repository.GetByIdAsync(Guid.NewGuid());
+
+    Assert.Null(result);
+  }
+
+  [Fact]
+  public async Task GetByIdAsync_ShouldThrow_WhenIdIsEmpty()
+  {
+    var connectionString =
+        Environment.GetEnvironmentVariable(
+            "VEHICLE_BILLING_TEST_CONNECTION_STRING");
+
+    Assert.False(string.IsNullOrWhiteSpace(connectionString));
+
+    var options = new DbContextOptionsBuilder<VehicleBillingDbContext>()
+        .UseNpgsql(connectionString)
+        .Options;
+
+    await using var db = new VehicleBillingDbContext(options);
+
+    var repository = new InvoiceRepository(
+        db,
+        TimeProvider.System);
+
+    await Assert.ThrowsAsync<ArgumentException>(
+        () => repository.GetByIdAsync(Guid.Empty));
+  }
+
+  [Fact]
+  public async Task GetAllAsync_ShouldFilterByCustomerAndIncludeItems()
+  {
+    var connectionString =
+        Environment.GetEnvironmentVariable(
+            "VEHICLE_BILLING_TEST_CONNECTION_STRING");
+
+    Assert.False(string.IsNullOrWhiteSpace(connectionString));
+
+    var options = new DbContextOptionsBuilder<VehicleBillingDbContext>()
+        .UseNpgsql(connectionString)
+        .Options;
+
+    var customerId = Guid.NewGuid();
+    var otherCustomerId = Guid.NewGuid();
+    var invoiceId = Guid.NewGuid();
+    var operationId = Guid.NewGuid();
+    var otherInvoiceId = Guid.NewGuid();
+    var otherOperationId = Guid.NewGuid();
+
+    await using var db = new VehicleBillingDbContext(options);
+
+    try
+    {
+      await CreatePaymentTestDataAsync(
+          db, customerId, invoiceId, operationId);
+
+      await CreatePaymentTestDataAsync(
+          db,
+          otherCustomerId,
+          otherInvoiceId,
+          otherOperationId);
+
+      var repository = new InvoiceRepository(
+          db,
+          TimeProvider.System);
+
+      var result = await repository.GetAllAsync(customerId);
+
+      var invoice = Assert.Single(result);
+
+      Assert.Equal(invoiceId, invoice.Id);
+      Assert.Equal(customerId, invoice.CustomerId);
+      Assert.Single(invoice.Items);
+      Assert.Equal(operationId, invoice.Items[0].OperationId);
+      Assert.Equal(12.50m, invoice.Amount);
+    }
+    finally
+    {
+      await CleanupPaymentTestDataAsync(
+          db, customerId, invoiceId, operationId);
+
+      await CleanupPaymentTestDataAsync(
+          db,
+          otherCustomerId,
+          otherInvoiceId,
+          otherOperationId);
+    }
+  }
+
+  [Fact]
+  public async Task GetAllAsync_ShouldReturnInvoicesFromAllCustomers_WhenCustomerFilterIsNotProvided()
+  {
+    var connectionString =
+        Environment.GetEnvironmentVariable(
+            "VEHICLE_BILLING_TEST_CONNECTION_STRING");
+
+    Assert.False(string.IsNullOrWhiteSpace(connectionString));
+
+    var options = new DbContextOptionsBuilder<VehicleBillingDbContext>()
+        .UseNpgsql(connectionString)
+        .Options;
+
+    var customerId = Guid.NewGuid();
+    var otherCustomerId = Guid.NewGuid();
+
+    var invoiceId = Guid.NewGuid();
+    var operationId = Guid.NewGuid();
+
+    var otherInvoiceId = Guid.NewGuid();
+    var otherOperationId = Guid.NewGuid();
+
+    await using var db = new VehicleBillingDbContext(options);
+
+    try
+    {
+      await CreatePaymentTestDataAsync(
+          db, customerId, invoiceId, operationId);
+
+      await CreatePaymentTestDataAsync(
+          db,
+          otherCustomerId,
+          otherInvoiceId,
+          otherOperationId);
+
+      var repository = new InvoiceRepository(
+          db,
+          TimeProvider.System);
+
+      var result = await repository.GetAllAsync();
+
+      var firstInvoice = Assert.Single(
+          result,
+          x => x.Id == invoiceId);
+
+      var secondInvoice = Assert.Single(
+          result,
+          x => x.Id == otherInvoiceId);
+
+      Assert.Equal(customerId, firstInvoice.CustomerId);
+      Assert.Equal(12.50m, firstInvoice.Amount);
+      Assert.Single(firstInvoice.Items);
+      Assert.Equal(operationId, firstInvoice.Items[0].OperationId);
+
+      Assert.Equal(otherCustomerId, secondInvoice.CustomerId);
+      Assert.Equal(12.50m, secondInvoice.Amount);
+      Assert.Single(secondInvoice.Items);
+      Assert.Equal(otherOperationId, secondInvoice.Items[0].OperationId);
+    }
+    finally
+    {
+      await CleanupPaymentTestDataAsync(
+          db, customerId, invoiceId, operationId);
+
+      await CleanupPaymentTestDataAsync(
+          db,
+          otherCustomerId,
+          otherInvoiceId,
+          otherOperationId);
+    }
+  }
+
+  [Fact]
+  public async Task GetAllAsync_ShouldOrderByCreatedAtDescending()
+  {
+    var connectionString =
+        Environment.GetEnvironmentVariable(
+            "VEHICLE_BILLING_TEST_CONNECTION_STRING");
+
+    Assert.False(string.IsNullOrWhiteSpace(connectionString));
+
+    var options = new DbContextOptionsBuilder<VehicleBillingDbContext>()
+        .UseNpgsql(connectionString)
+        .Options;
+
+    var customerId = Guid.NewGuid();
+
+    var firstInvoiceId = Guid.NewGuid();
+    var firstOperationId = Guid.NewGuid();
+
+    var secondInvoiceId = Guid.NewGuid();
+    var secondOperationId = Guid.NewGuid();
+
+    await using var db = new VehicleBillingDbContext(options);
+
+    try
+    {
+      var customer = new Customer(
+          customerId,
+          $"Invoice Ordering Test {customerId:N}",
+          CustomerPlan.Postpaid,
+          Money.Zero,
+          new DateTimeOffset(2026, 10, 1, 0, 0, 0, TimeSpan.Zero));
+
+      db.Customers.Add(customer);
+
+      var firstOperation = new Operation(
+          firstOperationId,
+          Guid.NewGuid(),
+          customerId,
+          OperationType.VehicleConsultation,
+          Money.Of(12.50m),
+          Guid.NewGuid().ToString("N"),
+          new DateTimeOffset(2026, 10, 5, 12, 0, 0, TimeSpan.Zero));
+
+      firstOperation.MarkAwaitingInvoice();
+
+      var secondOperation = new Operation(
+          secondOperationId,
+          Guid.NewGuid(),
+          customerId,
+          OperationType.VehicleConsultation,
+          Money.Of(20.00m),
+          Guid.NewGuid().ToString("N"),
+          new DateTimeOffset(2026, 11, 5, 12, 0, 0, TimeSpan.Zero));
+
+      secondOperation.MarkAwaitingInvoice();
+
+      db.Operations.AddRange(firstOperation, secondOperation);
+
+      var firstInvoice = new Invoice(
+          firstInvoiceId,
+          customerId,
+          new DateOnly(2026, 10, 1),
+          new DateOnly(2026, 11, 1),
+          new DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero));
+
+      firstInvoice.AddItem(
+          new InvoiceItem(
+              firstInvoiceId,
+              firstOperationId,
+              Money.Of(12.50m)));
+
+      firstInvoice.FinalizeInvoice();
+
+      var secondInvoice = new Invoice(
+          secondInvoiceId,
+          customerId,
+          new DateOnly(2026, 11, 1),
+          new DateOnly(2026, 12, 1),
+          new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero));
+
+      secondInvoice.AddItem(
+          new InvoiceItem(
+              secondInvoiceId,
+              secondOperationId,
+              Money.Of(20.00m)));
+
+      secondInvoice.FinalizeInvoice();
+
+      db.Invoices.AddRange(firstInvoice, secondInvoice);
+
+      await db.SaveChangesAsync();
+
+      var repository = new InvoiceRepository(
+          db,
+          TimeProvider.System);
+
+      var result = await repository.GetAllAsync(customerId);
+
+      Assert.Equal(2, result.Count);
+
+      Assert.Equal(secondInvoiceId, result[0].Id);
+      Assert.Equal(20.00m, result[0].Amount);
+      Assert.Single(result[0].Items);
+      Assert.Equal(secondOperationId, result[0].Items[0].OperationId);
+
+      Assert.Equal(firstInvoiceId, result[1].Id);
+      Assert.Equal(12.50m, result[1].Amount);
+      Assert.Single(result[1].Items);
+      Assert.Equal(firstOperationId, result[1].Items[0].OperationId);
+    }
+    finally
+    {
+      await db.OutboxMessages
+          .Where(x =>
+              x.AggregateId == firstInvoiceId ||
+              x.AggregateId == secondInvoiceId)
+          .ExecuteDeleteAsync();
+
+      await db.InvoiceItems
+          .Where(x =>
+              x.InvoiceId == firstInvoiceId ||
+              x.InvoiceId == secondInvoiceId)
+          .ExecuteDeleteAsync();
+
+      await db.Invoices
+          .Where(x =>
+              x.Id == firstInvoiceId ||
+              x.Id == secondInvoiceId)
+          .ExecuteDeleteAsync();
+
+      await db.Operations
+          .Where(x =>
+              x.Id == firstOperationId ||
+              x.Id == secondOperationId)
+          .ExecuteDeleteAsync();
+
+      await db.Customers
+          .Where(x => x.Id == customerId)
+          .ExecuteDeleteAsync();
+    }
+  }
+
   private static async Task CreatePaymentTestDataAsync(
         VehicleBillingDbContext db,
         Guid customerId,
