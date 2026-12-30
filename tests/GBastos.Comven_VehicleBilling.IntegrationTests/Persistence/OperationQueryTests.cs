@@ -1,4 +1,4 @@
-﻿using Comven_VehicleBilling.Application.Operations;
+using Comven_VehicleBilling.Application.Operations;
 using Comven_VehicleBilling.Domain.Entities;
 using Comven_VehicleBilling.Domain.Enums;
 using Comven_VehicleBilling.Domain.ValueObjects;
@@ -356,16 +356,49 @@ public sealed class OperationQueryTests
 
     try
     {
+      var createdOperations = new List<OperationDto>();
+
       for (var i = 0; i < 5; i++)
       {
-        await CreateOperationAsync(
+        var operation = await CreateOperationAsync(
             customerId,
             OperationType.PlateConsultation);
+
+        createdOperations.Add(operation);
+      }
+
+      var baseDate = new DateTimeOffset(
+          2026, 12, 30, 10, 0, 0, TimeSpan.Zero);
+
+      var datesById = new Dictionary<Guid, DateTimeOffset>
+      {
+        [createdOperations[0].Id] = baseDate,
+        [createdOperations[1].Id] = baseDate.AddMinutes(2),
+        [createdOperations[2].Id] = baseDate.AddMinutes(2),
+        [createdOperations[3].Id] = baseDate.AddMinutes(1),
+        [createdOperations[4].Id] = baseDate
+      };
+
+      await using (var updateDb = CreateDbContext())
+      {
+        foreach (var item in createdOperations)
+        {
+          var createdAt = datesById[item.Id];
+
+          await updateDb.Operations
+              .Where(operation => operation.Id == item.Id)
+              .ExecuteUpdateAsync(setters =>
+                  setters.SetProperty(
+                      operation => operation.CreatedAt,
+                      createdAt));
+        }
       }
 
       await using var db = CreateDbContext();
 
-      var repository = new OperationRepository(db, System.TimeProvider.System);
+      var repository = new OperationRepository(
+          db,
+          System.TimeProvider.System);
 
       var result = await repository.GetAllAsync(
           customerId,
@@ -375,12 +408,171 @@ public sealed class OperationQueryTests
           1,
           50);
 
-      var expected = result.Items
-          .OrderByDescending(x => x.CreatedAt)
-          .ThenByDescending(x => x.Id)
+      var expectedIds = createdOperations
+          .OrderByDescending(item => datesById[item.Id])
+          .ThenByDescending(item => item.Id)
+          .Select(item => item.Id)
           .ToArray();
 
-      Assert.Equal(expected, result.Items);
+      var actualIds = result.Items
+          .Select(item => item.Id)
+          .ToArray();
+
+      Assert.Equal(expectedIds, actualIds);
+      Assert.Equal(5, result.TotalCount);
+    }
+    finally
+    {
+      await CleanupAsync(customerId);
+    }
+  }
+
+  [Fact]
+  public async Task GetByIdAsync_Must_return_operation_with_ledger_entries()
+  {
+    var customerId = await CreateCustomerAsync();
+
+    try
+    {
+      var created = await CreateOperationAsync(
+          customerId,
+          OperationType.PlateConsultation,
+          25.00m);
+
+      await using (var refundDb = CreateDbContext())
+      {
+        var refundRepository = new OperationRepository(
+            refundDb,
+            System.TimeProvider.System);
+
+        await refundRepository.RefundAsync(created.Id);
+      }
+
+      await using var db = CreateDbContext();
+
+      var repository = new OperationRepository(
+          db,
+          System.TimeProvider.System);
+
+      var result = await repository.GetByIdAsync(created.Id);
+
+      Assert.NotNull(result);
+
+      Assert.Equal(created.Id, result.Id);
+      Assert.Equal(customerId, result.CustomerId);
+      Assert.Equal(
+          OperationType.PlateConsultation.ToString(),
+          result.OperationType);
+      Assert.Equal(25.00m, result.Amount);
+      Assert.Equal(
+          OperationStatus.Refunded.ToString(),
+          result.Status);
+
+      Assert.NotNull(result.RefundedAt);
+
+      Assert.Equal(2, result.LedgerEntries.Count);
+
+      Assert.Contains(
+          result.LedgerEntries,
+          entry =>
+              entry.Type == LedgerEntryType.Debit.ToString()
+              && entry.Amount == 25.00m);
+
+      Assert.Contains(
+          result.LedgerEntries,
+          entry =>
+              entry.Type == LedgerEntryType.Credit.ToString()
+              && entry.Amount == 25.00m);
+    }
+    finally
+    {
+      await CleanupAsync(customerId);
+    }
+  }
+
+  [Fact]
+  public async Task GetByIdAsync_Must_return_null_when_operation_does_not_exist()
+  {
+    await using var db = CreateDbContext();
+
+    var repository = new OperationRepository(
+        db,
+        System.TimeProvider.System);
+
+    var result = await repository.GetByIdAsync(Guid.NewGuid());
+
+    Assert.Null(result);
+  }
+
+  [Fact]
+  public async Task GetByIdAsync_Must_return_ledger_entries_in_creation_order()
+  {
+    var customerId = await CreateCustomerAsync();
+
+    try
+    {
+      var created = await CreateOperationAsync(
+          customerId,
+          OperationType.PlateConsultation,
+          30.00m);
+
+      await using (var refundDb = CreateDbContext())
+      {
+        var refundRepository = new OperationRepository(
+            refundDb,
+            System.TimeProvider.System);
+
+        await refundRepository.RefundAsync(created.Id);
+      }
+
+      var earlier = new DateTimeOffset(
+          2026, 12, 30, 10, 0, 0, TimeSpan.Zero);
+
+      var later = earlier.AddMinutes(1);
+
+      await using (var updateDb = CreateDbContext())
+      {
+        await updateDb.LedgerEntries
+            .Where(entry =>
+                entry.OperationId == created.Id &&
+                entry.Type == LedgerEntryType.Debit)
+            .ExecuteUpdateAsync(setters =>
+                setters.SetProperty(
+                    entry => entry.CreatedAt,
+                    later));
+
+        await updateDb.LedgerEntries
+            .Where(entry =>
+                entry.OperationId == created.Id &&
+                entry.Type == LedgerEntryType.Credit)
+            .ExecuteUpdateAsync(setters =>
+                setters.SetProperty(
+                    entry => entry.CreatedAt,
+                    earlier));
+      }
+
+      await using var db = CreateDbContext();
+
+      var repository = new OperationRepository(
+          db,
+          System.TimeProvider.System);
+
+      var result = await repository.GetByIdAsync(created.Id);
+
+      Assert.NotNull(result);
+      Assert.Equal(2, result.LedgerEntries.Count);
+
+      Assert.Equal(
+          LedgerEntryType.Credit.ToString(),
+          result.LedgerEntries[0].Type);
+
+      Assert.Equal(
+          LedgerEntryType.Debit.ToString(),
+          result.LedgerEntries[1].Type);
+
+      Assert.True(
+          result.LedgerEntries[0].CreatedAt <
+          result.LedgerEntries[1].CreatedAt);
     }
     finally
     {
