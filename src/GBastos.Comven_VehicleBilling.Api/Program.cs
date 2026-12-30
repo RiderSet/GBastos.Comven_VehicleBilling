@@ -201,3 +201,6 @@ app.MapStatementEndpoints();
 
 app.Run();
 
+
+public partial class Program { }
+
