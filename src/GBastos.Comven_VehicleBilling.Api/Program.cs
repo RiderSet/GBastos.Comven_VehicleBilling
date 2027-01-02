@@ -124,6 +124,17 @@ app.UseExceptionHandler(errorApp =>
       return;
     }
 
+    if (exception is ArgumentException argumentException)
+    {
+      await Results.Problem(
+          statusCode: StatusCodes.Status400BadRequest,
+          title: "Requisição inválida",
+          detail: argumentException.Message,
+          instance: context.Request.Path)
+          .ExecuteAsync(context);
+
+      return;
+    }
     var detail = app.Environment.IsDevelopment()
         ? exception?.Message
         : "Ocorreu um erro inesperado. Tente novamente mais tarde.";
