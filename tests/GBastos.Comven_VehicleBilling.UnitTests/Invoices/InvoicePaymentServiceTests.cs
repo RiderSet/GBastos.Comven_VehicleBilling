@@ -1,6 +1,9 @@
 using Comven_VehicleBilling.Application.Abstractions.Payments;
 using Comven_VehicleBilling.Application.Abstractions.Persistence;
 using Comven_VehicleBilling.Application.Invoices;
+using Comven_VehicleBilling.WorkerService;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Comven_VehicleBilling.UnitTests.Invoices;
 
@@ -8,6 +11,8 @@ public sealed class InvoicePaymentServiceTests
 {
   private readonly FakeInvoiceRepository _repository = new();
   private readonly FakePaymentProvider _provider = new();
+
+  // public Exception? ExceptionOnGetPayment { get; set; }
 
   private InvoicePaymentService CreateService() =>
       new(_repository, _provider);
@@ -271,6 +276,35 @@ public sealed class InvoicePaymentServiceTests
   }
 
   [Fact]
+  public async Task ReconcileClaimedAsync_ShouldNotChargeWhenProviderLookupThrows()
+  {
+    var invoice =
+        FakeInvoiceRepository.CreateInvoice("PaymentUnknown");
+
+    var lockId = Guid.NewGuid();
+
+    _repository.ExistingInvoice = invoice;
+
+    var expectedException =
+        new InvalidOperationException("Provider unavailable during lookup");
+
+    _provider.ExceptionOnGetPayment = expectedException;
+
+    var exception = await Assert.ThrowsAsync<InvalidOperationException>(
+        () => CreateService().ReconcileClaimedAsync(
+            invoice.Id,
+            lockId));
+
+    Assert.Same(expectedException, exception);
+
+    Assert.Equal(1, _provider.GetPaymentCalls);
+    Assert.Equal(0, _provider.Calls);
+    Assert.Equal(0, _repository.CompletePaymentCalls);
+
+    Assert.Equal("PaymentUnknown", invoice.Status);
+  }
+
+  [Fact]
   public async Task PayAsync_ShouldNotCallProviderWhenPaymentCannotStart()
   {
     _repository.StartPaymentResult = null;
@@ -372,6 +406,67 @@ public sealed class InvoicePaymentServiceTests
         _repository.LastExternalPaymentId);
 
     Assert.Equal(lockId, _repository.LastReconciliationLockId);
+  }
+
+  [Fact]
+  public async Task PayAsync_ShouldReconcileApprovedPaymentAfterPersistenceFailureWithoutDuplicateCharge()
+  {
+    var expectedException =
+        new InvalidOperationException("Database unavailable");
+
+    var approvedPayment = new PaymentResult(
+        PaymentOutcome.Approved,
+        "external-persistence-001",
+        null);
+
+    _provider.Result = approvedPayment;
+    _provider.ReconciliationResult = approvedPayment;
+
+    _repository.ExceptionOnCompletePayment = expectedException;
+
+    var firstException = await Assert.ThrowsAsync<InvalidOperationException>(
+        () => CreateService().PayAsync(_repository.Invoice.Id));
+
+    Assert.Same(expectedException, firstException);
+
+    // O provider processou o pagamento uma única vez.
+    Assert.Equal(1, _provider.Calls);
+
+    // A primeira tentativa de persistência falhou.
+    Assert.Equal(1, _repository.CompletePaymentCalls);
+
+    var invoiceId = _repository.Invoice.Id;
+
+    // Simula a fatura que permanece em processamento.
+    _repository.ExistingInvoice =
+        FakeInvoiceRepository.CreateInvoice(
+            "PaymentProcessing",
+            invoiceId,
+            _repository.Invoice.CustomerId);
+
+    var lockId = Guid.NewGuid();
+
+    var result = await CreateService().ReconcileClaimedAsync(
+        invoiceId,
+        lockId);
+
+    // A reconciliação encontrou o pagamento já registrado.
+    Assert.Equal(1, _provider.GetPaymentCalls);
+
+    // Não houve uma segunda cobrança.
+    Assert.Equal(1, _provider.Calls);
+
+    // A segunda persistência concluiu a fatura.
+    Assert.Equal(2, _repository.CompletePaymentCalls);
+    Assert.Equal(PaymentOutcome.Approved, _repository.LastOutcome);
+
+    Assert.Equal(
+        "external-persistence-001",
+        _repository.LastExternalPaymentId);
+
+    Assert.Equal(lockId, _repository.LastReconciliationLockId);
+
+    Assert.Equal("Paid", result.Status);
   }
 
   [Fact]
@@ -498,6 +593,181 @@ public sealed class InvoicePaymentServiceTests
     Assert.Equal(token, _repository.LastCompletionToken);
   }
 
+  [Fact]
+  public async Task Worker_ShouldContinueProcessingBatch_WhenProviderLookupFailsForOneInvoice()
+  {
+    var firstInvoice =
+        FakeInvoiceRepository.CreateInvoice("PaymentUnknown");
+
+    var secondInvoice =
+        FakeInvoiceRepository.CreateInvoice("PaymentUnknown");
+
+    _repository.Claims = new[]
+    {
+        new InvoiceReconciliationClaim(
+            firstInvoice.Id,
+            Guid.NewGuid()),
+
+        new InvoiceReconciliationClaim(
+            secondInvoice.Id,
+            Guid.NewGuid())
+    };
+
+    _repository.InvoicesById[firstInvoice.Id] = firstInvoice;
+    _repository.InvoicesById[secondInvoice.Id] = secondInvoice;
+
+    _repository.CompletionSignal =
+        new TaskCompletionSource<Guid>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+
+    _provider.ExceptionsOnGetPayment[
+        firstInvoice.Id.ToString("N")] =
+        new InvalidOperationException(
+            "Provider unavailable during lookup");
+
+    _provider.ReconciliationResult =
+        new PaymentResult(
+            PaymentOutcome.Approved,
+            "external-002",
+            null);
+
+    var services = new ServiceCollection();
+
+    services.AddScoped<IInvoiceRepository>(
+        _ => _repository);
+
+    services.AddScoped<IPaymentProvider>(
+        _ => _provider);
+
+    services.AddScoped<InvoicePaymentService>();
+
+    using var serviceProvider = services.BuildServiceProvider();
+
+    var worker = new InvoiceReconciliationWorker(
+        serviceProvider.GetRequiredService<IServiceScopeFactory>(),
+        NullLogger<InvoiceReconciliationWorker>.Instance);
+
+    await worker.StartAsync(CancellationToken.None);
+
+    try
+    {
+      var completedInvoiceId =
+          await _repository.CompletionSignal.Task.WaitAsync(
+              TimeSpan.FromSeconds(5));
+
+      Assert.Equal(secondInvoice.Id, completedInvoiceId);
+
+      Assert.Equal(2, _provider.GetPaymentCalls);
+      Assert.Equal(0, _provider.Calls);
+      Assert.Equal(1, _repository.CompletePaymentCalls);
+    }
+    finally
+    {
+      await worker.StopAsync(CancellationToken.None);
+    }
+  }
+
+  [Fact]
+  public async Task Worker_ShouldRecoverApprovedPaymentAfterPersistenceFailureWithoutDuplicateCharge()
+  {
+    var expectedException =
+        new InvalidOperationException("Database unavailable");
+
+    var approvedPayment = new PaymentResult(
+        PaymentOutcome.Approved,
+        "external-persistence-001",
+        null);
+
+    _provider.Result = approvedPayment;
+    _provider.ReconciliationResult = approvedPayment;
+
+    _repository.ExceptionOnCompletePayment = expectedException;
+
+    var invoiceId = _repository.Invoice.Id;
+
+    // Primeira tentativa: pagamento aprovado, mas persistencia falha.
+    var firstException =
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => CreateService().PayAsync(invoiceId));
+
+    Assert.Same(expectedException, firstException);
+
+    Assert.Equal(1, _provider.Calls);
+    Assert.Equal(1, _repository.CompletePaymentCalls);
+
+    // Simula a fatura ainda em processamento.
+    var processingInvoice =
+        FakeInvoiceRepository.CreateInvoice(
+            "PaymentProcessing",
+            invoiceId,
+            _repository.Invoice.CustomerId);
+
+    _repository.InvoicesById[invoiceId] = processingInvoice;
+
+    var lockId = Guid.NewGuid();
+
+    _repository.Claims = new[]
+    {
+        new InvoiceReconciliationClaim(invoiceId, lockId)
+    };
+
+    _repository.CompletionSignal =
+        new TaskCompletionSource<Guid>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+
+    var services = new ServiceCollection();
+
+    services.AddScoped<IInvoiceRepository>(
+        _ => _repository);
+
+    services.AddScoped<IPaymentProvider>(
+        _ => _provider);
+
+    services.AddScoped<InvoicePaymentService>();
+
+    using var serviceProvider = services.BuildServiceProvider();
+
+    var worker = new InvoiceReconciliationWorker(
+        serviceProvider.GetRequiredService<IServiceScopeFactory>(),
+        NullLogger<InvoiceReconciliationWorker>.Instance);
+
+    await worker.StartAsync(CancellationToken.None);
+
+    try
+    {
+      var completedInvoiceId =
+          await _repository.CompletionSignal.Task.WaitAsync(
+              TimeSpan.FromSeconds(5));
+
+      Assert.Equal(invoiceId, completedInvoiceId);
+
+      // O provedor foi consultado para recuperar o pagamento existente.
+      Assert.Equal(1, _provider.GetPaymentCalls);
+
+      // Nao ocorreu uma segunda cobranca.
+      Assert.Equal(1, _provider.Calls);
+
+      // A segunda tentativa de persistencia foi concluida.
+      Assert.Equal(2, _repository.CompletePaymentCalls);
+
+      Assert.Equal(
+          PaymentOutcome.Approved,
+          _repository.LastOutcome);
+
+      Assert.Equal(
+          "external-persistence-001",
+          _repository.LastExternalPaymentId);
+
+      Assert.Equal(
+          lockId,
+          _repository.LastReconciliationLockId);
+    }
+    finally
+    {
+      await worker.StopAsync(CancellationToken.None);
+    }
+  }
+
   private sealed class FakePaymentProvider : IPaymentProvider
   {
     public int Calls { get; private set; }
@@ -510,16 +780,21 @@ public sealed class InvoicePaymentServiceTests
 
     public int GetPaymentCalls { get; private set; }
 
-    public CancellationToken LastGetPaymentCancellationToken { get; private set; }
-
-    public string? LastQueriedIdempotencyKey { get; private set; }
-
-    public PaymentResult Result { get; set; } =
-        new(PaymentOutcome.Approved, "external-001", null);
-
     public Exception? ExceptionToThrow { get; set; }
 
     public Exception? ExceptionAfterProcessing { get; set; }
+
+    public CancellationToken LastGetPaymentCancellationToken { get; private set; }
+
+    public Exception? ExceptionOnGetPayment { get; set; }
+
+    public string? LastQueriedIdempotencyKey { get; private set; }
+
+    public Dictionary<string, Exception> ExceptionsOnGetPayment { get; } =
+    new();
+
+    public PaymentResult Result { get; set; } =
+        new(PaymentOutcome.Approved, "external-001", null);
 
     public Task<PaymentResult> ProcessPaymentAsync(
         PaymentRequest request,
@@ -553,6 +828,16 @@ public sealed class InvoicePaymentServiceTests
       LastQueriedIdempotencyKey = idempotencyKey;
       LastGetPaymentCancellationToken = cancellationToken;
 
+      if (ExceptionsOnGetPayment.TryGetValue(
+        idempotencyKey,
+        out var exception))
+      {
+        throw exception;
+      }
+
+      if (ExceptionOnGetPayment is not null)
+        throw ExceptionOnGetPayment;
+
       return Task.FromResult(ReconciliationResult);
     }
   }
@@ -573,6 +858,8 @@ public sealed class InvoicePaymentServiceTests
 
     public int CompletePaymentCalls { get; private set; }
 
+    public Exception? ExceptionOnCompletePayment { get; set; }
+
     public string? LastExternalPaymentId { get; private set; }
 
     public Guid? LastReconciliationLockId { get; private set; }
@@ -584,6 +871,13 @@ public sealed class InvoicePaymentServiceTests
     public CancellationToken LastStartPaymentToken { get; private set; }
 
     public CancellationToken LastGetByIdToken { get; private set; }
+
+    public IReadOnlyList<InvoiceReconciliationClaim> Claims { get; set; } =
+    Array.Empty<InvoiceReconciliationClaim>();
+
+    public Dictionary<Guid, InvoiceDto> InvoicesById { get; } = new();
+
+    public TaskCompletionSource<Guid>? CompletionSignal { get; set; }
 
     public FakeInvoiceRepository()
     {
@@ -611,8 +905,7 @@ public sealed class InvoicePaymentServiceTests
             TimeSpan processingTimeout,
             TimeSpan leaseDuration,
             CancellationToken cancellationToken = default) =>
-        Task.FromResult<IReadOnlyList<InvoiceReconciliationClaim>>(
-            Array.Empty<InvoiceReconciliationClaim>());
+        Task.FromResult(Claims);
 
     public Task<InvoiceDto> CreateAsync(
         CreateInvoiceCommand command,
@@ -636,7 +929,10 @@ public sealed class InvoicePaymentServiceTests
       GetByIdCalls++;
       LastGetByIdToken = cancellationToken;
 
-      return Task.FromResult(ExistingInvoice);
+      return Task.FromResult(
+    InvoicesById.TryGetValue(id, out var invoice)
+        ? invoice
+        : ExistingInvoice);
     }
 
     public Task<InvoiceDto?> StartPaymentAsync(
@@ -662,6 +958,13 @@ public sealed class InvoicePaymentServiceTests
       LastExternalPaymentId = externalPaymentId;
       LastReconciliationLockId = reconciliationLockId;
 
+      if (ExceptionOnCompletePayment is not null)
+      {
+        var exception = ExceptionOnCompletePayment;
+        ExceptionOnCompletePayment = null;
+        throw exception;
+      }
+
       var status = outcome switch
       {
         PaymentOutcome.Approved => "Paid",
@@ -669,6 +972,8 @@ public sealed class InvoicePaymentServiceTests
         PaymentOutcome.Unknown => "PaymentUnknown",
         _ => throw new ArgumentOutOfRangeException(nameof(outcome))
       };
+
+      CompletionSignal?.TrySetResult(invoiceId);
 
       return Task.FromResult(
           CreateInvoice(status, invoiceId));
